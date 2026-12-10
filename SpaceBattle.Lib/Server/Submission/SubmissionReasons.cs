@@ -1,0 +1,11 @@
+namespace SpaceBattle.Lib.Server;
+
+public static class SubmissionReasons
+{
+    public const string UnknownGame = "Unknown game.";
+    public const string QueueFull = "QueueFull";
+    public const string ServerStopped = "ServerStopped";
+    public const string UnknownCommand = "UnknownCommand";
+    public const string InvalidArguments = "InvalidArguments";
+    public const string StaleGeneration = "StaleGeneration";
+}
