@@ -1,36 +1,42 @@
-# Space Battle: Game Engine Architecture
+# SpaceBattle
 
 [![CI Pipeline](https://github.com/KaPie2/OOAaD_4term/actions/workflows/ci.yml/badge.svg)](https://github.com/KaPie2/OOAaD_4term/actions/workflows/ci.yml)
-[![Coverage](https://img.shields.io/badge/Coverage-%3E90%25-brightgreen.svg)]()
 
+Учебный проект по объектно-ориентированному анализу и проектированию: игровое ядро и сервер космических боёв. Клиенты задают действия кораблей, сервер последовательно исполняет команды каждой игры. Главная инженерная цель — добавлять правила композициями и регистрациями IoC, сохраняя изоляцию игр и проверяемые контракты.
 
-Ядро высоконагруженного многопоточного игрового сервера космических баталий. Проект разрабатывается с применением принципов SOLID, строгой инверсии зависимостей (IoC) и многопоточной изоляции (Actor-like Pattern) в рамках курса "Объектно-ориентированный анализ и проектирование" (4-5 семестр).
+В репозитории есть библиотека .NET 8 и тесты. Команды, адаптеры, обработка ошибок, потоки, маршрутизатор и планировщик реализованы; отдельного запускаемого HTTP/WebSocket-хоста пока нет. Сетевой сценарий — ближайший этап, перенос и восстановление — последующие. Точное состояние: [сводка проверок](documentation/CURRENT_STATE.md).
 
-## Команда разработки (ФИТ-241)
-- **Добролежа Олеся Игоревна**
-- **Пирогова Екатерина Алексеевна**
-- **Фирстова Ксения Максимовна**
+## С чего начать
 
-## Архитектурные принципы
-- **IoC-First:** Полный отказ от оператора `new` для бизнес-логики.
-- **Code Generation:** Автоматическая генерация классов-адаптеров "на лету" через Reflection Engine.
-- **Thread Confinement:** Выполнение игровых сессий в строго изолированных потоках без применения блокировок `lock`.
-- **$O(1)$ Operations:** Остановка операций и проверка коллизий за гарантированное константное время.
+- Агенту: [AGENTS.md](AGENTS.md), затем [карта проекта и зависимостей](documentation/PROJECT_MAP.md).
+- Разработчику: [описание и бизнес-требования](documentation/PROJECT_SPEC.md), [контракты](documentation/CONTRACTS.md), [проверки](documentation/TESTING.md).
+- Для планирования: [roadmap](ROADMAP.md), [архитектурные решения](DECISIONS.md), [приоритеты источников](documentation/SOURCES.md).
+- Полный навигатор: [documentation/README.md](documentation/README.md).
 
-## Структура документации
-- [DECISIONS.md](DECISIONS.md) — Журнал архитектурных решений (ADR).
-- [ROADMAP.md](ROADMAP.md) — План разработки и распределение задач.
+## Сборка и тесты
 
-## Структура кода
+Нужны .NET SDK, поддерживающий `net8.0`, и .NET 8 runtime для тестов. Проекты используют xUnit, Moq, Coverlet и Roslyn; учебные `Common/core.dll` и `Common/scopes.dll` включены в репозиторий.
 
-| Папка в `SpaceBattle.Lib` | Содержимое |
+```powershell
+dotnet restore SpaceBattle.sln
+dotnet format SpaceBattle.sln --verify-no-changes
+dotnet build SpaceBattle.sln --configuration Release
+dotnet test SpaceBattle.sln --configuration Release --collect "XPlat Code Coverage"
+```
+
+Команда запуска сервера, конфигурация и примеры сетевых запросов появятся вместе с хостом. Сейчас `dotnet run` для решения не является серверной демонстрацией. Существующий сквозной сценарий движения проверяет [GameThreadIntegrationTests](SpaceBattle.Lib.Tests/Integration/GameThreadIntegrationTests.cs).
+
+## Структура
+
+| Каталог | Назначение |
 | --- | --- |
-| `CodeGeneration` | Генерация адаптеров, автоинъекция команд и регистрация фабрик в IoC. TXT-шаблоны находятся в `CodeGeneration/Templates`. |
-| `Commands` | Контракты команд, команды движения и поворота, макрокоманды и их стратегии. |
-| `Collisions` | Проверка коллизий, пространственная сетка `SpatialGrid` и определение пересечений. |
-| `GameObjects` | Игровые объекты и контракты их свойств, например `IMovingObject` и `IRotatingObject`. |
-| `Geometry` | Типы для геометрических расчётов, например `NVector` и `Angle`. |
-| `IoC` | Общие регистрации и инфраструктура IoC. |
-| `Threading` | Игровые потоки, очереди и отправка команд. |
+| [SpaceBattle.Lib](SpaceBattle.Lib) | Команды, геометрия, кодогенерация, коллизии, IoC, потоки и прикладные серверные контракты |
+| [SpaceBattle.Lib.Tests](SpaceBattle.Lib.Tests) | Модульные и интеграционные тесты; каталоги соответствуют подсистемам |
+| [Common](Common) | Внешний учебный runtime IoC/scopes |
+| [documentation](documentation) | Спецификация, карта, источники, текущее состояние и контекст |
+| [skills](skills) | Пять навыков агента; выбор задаётся в AGENTS.md |
+| [scripts](scripts) | Проверка целостности харнесса и строгая проверка покрытия |
 
-Тесты в `SpaceBattle.Lib.Tests` сгруппированы по тем же разделам. Сквозные сценарии находятся в `SpaceBattle.Lib.Tests/Integration`.
+## Команда ФИТ-241
+
+Добролежа Олеся Игоревна, Пирогова Екатерина Алексеевна, Фирстова Ксения Максимовна.
