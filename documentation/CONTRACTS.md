@@ -79,7 +79,7 @@ ServerSnapshotDto(int FormatVersion, long Generation,
 
 `Submit` вызывает validator → registry.TryGet → factory.Create → receiver.Receive. Обрабатывает InvalidOperationException от создания/приёма как отказ с Reason. Это ещё не полный набор сетевых ошибок. Validator проверяет непустые GameId/Command, Generation >= 0 и не null/undefined Arguments; он не проверяет актуальность поколения или аргументы конкретной команды.
 
-`GameCommandRouter.Route` отдельно возвращает `Accepted`, `GameNotFound`, `QueueFull`. Нужен контракт перехода к Submission без потери отказа. `GameThread.Receive` вызывает блокирующий Add; `ScheduledGame.Receive` — обычный Queue.Enqueue. Не считать все реализации ICommandReceiver потокобезопасными/неблокирующими.
+`GameCommandRouter.Route` отдельно возвращает `Accepted`, `GameNotFound`, `QueueFull`. GameServerRuntime переводит отказы router в причины отказа Submission. `GameThread.Receive` вызывает блокирующий Add; `ScheduledGame.Receive` — обычный Queue.Enqueue. Не считать все реализации ICommandReceiver потокобезопасными/неблокирующими.
 
 Сериализатор использует System.Text.Json с JsonSerializerDefaults.Web и делает DTO round-trip. FormatVersion хранится, но поддерживаемые версии не валидируются; pending commands в модели нет. Это заготовка для АР-10.
 
@@ -90,9 +90,9 @@ Router сначала перебирает типы команды (конкре
 `GameScopeFactory.Execute` устанавливает target scope через App.ICommand и восстанавливает previous в finally; reflection не используется. Ошибку внутренней игровой команды следует обрабатывать **внутри** этой границы. В `ScheduledGame` CommandExecution выбирает/исполняет реакцию внутри кванта; ошибка самой реакции может выйти наружу. `InSeparateScopeCommand` не входит в текущий контракт; использовать явное переключение и восстановление скоупа через GameScopeFactory.
 
 
-## HTTP-контракт в PR №55 (другая ветка)
+## HTTP-контракт интегрированного сервера
 
-Версия `feature/server-endpoints`, SHA `f945af1`; этот раздел описывает стык для будущего объединения, а не наличие реализации в текущем checkout.
+Версия `feature/server-endpoints`, SHA `f945af1`; реализация интегрирована в рабочее дерево feature_ioc 11.12.2026.
 
 - `POST /commands` использует `CommandRequestDto` и возвращает `CommandAcceptedResponseDto` из №54.
 - HTTP 202 — принято; 400 — некорректный запрос/команда/аргументы; 404 — неизвестная игра; 409 — несовпадение generation; 429 — лимит незавершённых команд воркера; 503 — приём остановлен.
@@ -102,4 +102,4 @@ Router сначала перебирает типы команды (конкре
 - Остановка закрывает приём, дожидается принятых команд и Join потоков. Она кооперативная и требует завершающихся команд/обработчиков.
 - Отдельный сетевой результат и WebSocket пока не реализованы. Их формат и доставка определяются на следующем этапе.
 
-Код и инструкция: [PR №55](https://github.com/KaPie2/spacebattle-core-engine/pull/55). При объединении обновить этот раздел по итоговому коду.
+Код и инструкция: [PR №55](https://github.com/KaPie2/spacebattle-core-engine/pull/55). Инструкция запуска — в README.

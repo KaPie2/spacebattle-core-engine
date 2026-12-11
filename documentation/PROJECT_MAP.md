@@ -1,6 +1,6 @@
 # Карта проекта и зависимостей
 
-Проверено по `b802466` от 10.12.2026. Состояние/разрывы — [CURRENT_STATE.md](CURRENT_STATE.md), точные ключи — [CONTRACTS.md](CONTRACTS.md). Все пути ниже относительны этому документу. Каталог не равен namespace: почти всё ядро использует `SpaceBattle.Lib`, серверные DTO/фабрика — `SpaceBattle.Lib.Server`.
+Объединённое рабочее дерево: `c939bf9` + сервер `f945af1`, 11.12.2026 (merge без коммита). Состояние/разрывы — [CURRENT_STATE.md](CURRENT_STATE.md), точные ключи — [CONTRACTS.md](CONTRACTS.md). Все пути ниже относительны этому документу. Каталог не равен namespace: почти всё ядро использует `SpaceBattle.Lib`, серверные DTO/фабрика — `SpaceBattle.Lib.Server`.
 
 ## Маршруты чтения по задаче
 
@@ -27,6 +27,10 @@
 ```mermaid
 flowchart TD
   Tests[SpaceBattle.Lib.Tests] --> Lib[SpaceBattle.Lib]
+  Tests --> Host[SpaceBattle.Server]
+  Host --> Lib
+  Host --> RuntimeHost[GameServerRuntime]
+  RuntimeHost --> Threading
   Commands[Commands] --> Objects[GameObjects interfaces]
   Objects --> Geometry[Geometry]
   IoC[IoC registrations] --> Commands
@@ -45,18 +49,18 @@ flowchart TD
   Registry --> Receiver
 ```
 
-`SpaceBattle.sln` содержит только Lib и Tests. У Lib есть Roslyn 5.9.0 и ссылки на две учебные DLL. `System.Text.Json` используется серверными DTO. Хост, транспорт, persistence и supervision ещё не являются отдельными проектами/реализациями.
+`SpaceBattle.sln` содержит Lib, Server и Tests. У Lib есть Roslyn 5.9.0 и ссылки на две учебные DLL. `System.Text.Json` используется серверными DTO. ASP.NET Core хост реализован в SpaceBattle.Server; persistence и supervision ещё не реализованы.
 
 ## Путь исполнения: имеющиеся части и недостающие связи
 
 ```mermaid
 flowchart LR
-  Network[HTTP / WebSocket: план] -.-> Service[CommandSubmissionService]
+  Network[HTTP POST /commands] --> Service[CommandSubmissionService]
   Service --> Validator[ICommandRequestValidator]
   Service --> Factory[IGameCommandFactory]
   Service --> Registry[IGameReceiverRegistry]
   Registry --> Receive[ICommandReceiver.Receive]
-  Receive -.-> Router[GameCommandRouter]
+  Receive --> RuntimeHost[GameServerRuntime] --> Router[GameCommandRouter]
   Router --> Inbox[IWorkerInbox.TryEnqueue]
   Inbox --> Deliver[GameWorker DeliverCommand]
   Deliver --> Game[ScheduledGame queue]
@@ -66,9 +70,7 @@ flowchart LR
   Execute -.-> Result[Result by commandId: план]
 ```
 
-Пунктир — отсутствующая интеграция/план, не готовая связь. `CommandSubmissionService` сегодня вызывает фабрику и receiver синхронно. Router отдельно возвращает `Accepted/GameNotFound/QueueFull`; адаптер между контрактами ещё требуется. Иначе можно потерять отказ или создать команду в неправильном scope.
-
-`GameThread` создаёт OS-thread, его стандартная стратегия читает `BlockingCollection<ICommand>`. `GameWorker` сам не создаёт поток: владелец вызывает `RunIteration`. Хост должен связать стратегию потока с итерацией воркера. `ScheduledGame` получает функцию `inGameScope`; это точка интеграции с `GameScopeFactory.Execute`, а не доказательство уже готовой сборки.
+Пунктир к Result — ещё не реализованный канал результата. `GameServerRuntime` связывает registry с router, передаёт отказы, ограничивает весь незавершённый backlog на воркер и собирает GameThread/GameWorker. Игровые зависимости разрешаются при исполнении в scope игры; квант оборачивается ScopedGameCommand через GameScopeFactory.Execute. WebSocket пока отсутствует.
 
 ## Три очереди: кто владеет чем
 
@@ -95,11 +97,12 @@ flowchart LR
 
 ## Что не искать как готовую реализацию
 
-На базовом SHA нет отдельного `Server`-хоста, HTTP/WebSocket endpoint, GameProxy, supervisor, восстановления JSON в работающий сервер, агрегата Ship, Fuel/TransactionManager, SoftStopCommand/HardStopCommand. `StopCommand` — остановка вложенного действия. `NVector` расположен в файле `Geometry/Vector.cs`, `RepeatOnceCommand` — в `IoC/RepeatedCommand.cs`, DTO/интерфейсы/сериализатор — совместно в `Server/Submission/CommandSubmission.cs`.
+На базовом SHA нет WebSocket endpoint, GameProxy, supervisor, восстановления JSON в работающий сервер, агрегата Ship, Fuel/TransactionManager, SoftStopCommand/HardStopCommand. `StopCommand` — остановка вложенного действия. `NVector` расположен в файле `Geometry/Vector.cs`, `RepeatOnceCommand` — в `IoC/RepeatedCommand.cs`, DTO/интерфейсы/сериализатор — совместно в `Server/Submission/CommandSubmission.cs`.
 
 
-## Следующее объединение с серверной веткой
+## HTTP-хост в рабочем дереве
 
-В [PR №55](https://github.com/KaPie2/spacebattle-core-engine/pull/55), SHA `f945af1`, есть проект `SpaceBattle.Server`, HTTP-вход `CommandEndpoint`, сборка `ServerApplication`, конфигурация и `GameServerRuntime`. Там реализованы связи Service → Registry → Router → Worker и кооперативная остановка. `HttpServerTests` проверяют сеть, реальные скоупы, перегрузку и завершение потоков.
-
-Эти пути отсутствуют в Git-дереве текущей ветки. Верхние диаграммы описывают только её базу `b802466`. После объединения заменить пунктирные связи и дополнить реальные зависимости; не создавать второй серверный хост по старой карте. WebSocket остаётся следующим этапом.
+- Вход и запуск: [Program](../SpaceBattle.Server/Program.cs), [CommandEndpoint](../SpaceBattle.Server/Http/CommandEndpoint.cs), [инструкция запуска](../README.md).
+- Сборка и конфигурация: [ServerApplication](../SpaceBattle.Server/Hosting/ServerApplication.cs), [ConfiguredGameFactory](../SpaceBattle.Server/Composition/ConfiguredGameFactory.cs), [GameServerOptions](../SpaceBattle.Server/Configuration/GameServerOptions.cs).
+- Владение и остановка: [GameServerRuntime](../SpaceBattle.Lib/Server/Runtime/GameServerRuntime.cs), [GameServerLifetime](../SpaceBattle.Server/Hosting/GameServerLifetime.cs).
+- Проверка сети, scopes, перегрузки и завершения: [HttpServerTests](../SpaceBattle.Lib.Tests/Server/HttpServerTests.cs).
