@@ -88,6 +88,10 @@ public class Ship : IMovingObject, IRotatingObject
 
         _position = position ?? throw new ArgumentNullException(nameof(position));
         _velocity = velocity ?? throw new ArgumentNullException(nameof(velocity));
+        if (_position.Size != _velocity.Size)
+        {
+            throw new ArgumentException("Размерности векторов позиции и скорости должны совпадать.", nameof(velocity));
+        }
         _angle = direction ?? throw new ArgumentNullException(nameof(direction));
         _angleVelocity = angleVelocity ?? new Angle(new int[] { 0, direction.Denominator });
         _fuelLevel = fuelLevel;
@@ -151,6 +155,11 @@ public class Ship : IMovingObject, IRotatingObject
         if (snapshot == null)
         {
             throw new ArgumentNullException(nameof(snapshot));
+        }
+
+        if (snapshot.Position == null || snapshot.Velocity == null || snapshot.Direction == null || snapshot.Direction.Length < 2)
+        {
+            throw new ArgumentException("Снимок корабля содержит некорректные геометрические данные.", nameof(snapshot));
         }
 
         return new Ship(

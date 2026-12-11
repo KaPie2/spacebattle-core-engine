@@ -10,12 +10,14 @@ public class ShipTests
         var pos = new NVector(10, 20);
         var vel = new NVector(1, 2);
         var dir = new Angle(new int[] { 45, 360 });
-        var ship = new Ship("ship-42", pos, vel, dir, 100, 10);
+        var angVel = new Angle(new int[] { 5, 360 });
+        var ship = new Ship("ship-42", pos, vel, dir, 100, 10, angVel);
 
         Assert.Equal("ship-42", ship.Id);
         Assert.Equal(pos, ship.Position);
         Assert.Equal(vel, ship.Velocity);
         Assert.Equal(dir, ship.Angle);
+        Assert.Equal(angVel, ship.AngleVelocity);
         Assert.Equal(100, ship.FuelLevel);
         Assert.Equal(10, ship.FuelConsumption);
         Assert.Empty(ship.DomainEvents);
@@ -34,6 +36,7 @@ public class ShipTests
         Assert.Throws<ArgumentNullException>(() => new Ship("ship-1", pos, vel, null!, 100, 10));
         Assert.Throws<ArgumentOutOfRangeException>(() => new Ship("ship-1", pos, vel, dir, -1, 10));
         Assert.Throws<ArgumentOutOfRangeException>(() => new Ship("ship-1", pos, vel, dir, 100, -1));
+        Assert.Throws<ArgumentException>(() => new Ship("ship-1", pos, new NVector(1, 2, 3), dir, 100, 10));
     }
 
     [Fact]
@@ -150,10 +153,33 @@ public class ShipTests
     }
 
     [Fact]
+    public void Ship_Move_ExactFuelBoundary_SucceedsOnceAndRejectsNextMoveWithoutMutation()
+    {
+        var ship = new Ship("ship-exact", new NVector(1, 2), new NVector(4, 6), new Angle(new int[] { 0, 360 }), 10, 10);
+
+        ship.Move();
+
+        Assert.Equal(new NVector(5, 8), ship.Position);
+        Assert.Equal(0, ship.FuelLevel);
+        Assert.Equal(2, ship.DomainEvents.Count);
+
+        Assert.Throws<InvalidOperationException>(() => ship.Move());
+
+        Assert.Equal(new NVector(5, 8), ship.Position);
+        Assert.Equal(0, ship.FuelLevel);
+        Assert.Equal(2, ship.DomainEvents.Count);
+    }
+
+    [Fact]
     public void Ship_FromJson_ThrowsOnInvalidJson()
     {
         Assert.Throws<ArgumentException>(() => Ship.FromJson(""));
         Assert.Throws<ArgumentException>(() => Ship.FromJson("   "));
+        Assert.Throws<InvalidOperationException>(() => Ship.FromJson("null"));
         Assert.Throws<ArgumentNullException>(() => Ship.FromSnapshot(null!));
+        Assert.Throws<ArgumentException>(() => Ship.FromSnapshot(new ShipSnapshot { Position = null!, Velocity = new[] { 1 }, Direction = new[] { 0, 8 } }));
+        Assert.Throws<ArgumentException>(() => Ship.FromSnapshot(new ShipSnapshot { Position = new[] { 1 }, Velocity = null!, Direction = new[] { 0, 8 } }));
+        Assert.Throws<ArgumentException>(() => Ship.FromSnapshot(new ShipSnapshot { Position = new[] { 1 }, Velocity = new[] { 1 }, Direction = null! }));
+        Assert.Throws<ArgumentException>(() => Ship.FromSnapshot(new ShipSnapshot { Position = new[] { 1 }, Velocity = new[] { 1 }, Direction = new[] { 0 } }));
     }
 }

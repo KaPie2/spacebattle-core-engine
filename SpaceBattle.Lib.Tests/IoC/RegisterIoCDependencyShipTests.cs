@@ -3,18 +3,39 @@ using Xunit;
 
 namespace SpaceBattle.Lib.Tests;
 
-public class RegisterIoCDependencyShipTests
+public class RegisterIoCDependencyShipTests : IDisposable
 {
+    public RegisterIoCDependencyShipTests()
+    {
+        new App.Scopes.InitCommand().Execute();
+        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Clear").Execute();
+        var scope = Ioc.Resolve<object>("IoC.Scope.Create");
+        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", scope).Execute();
+    }
+
+    public void Dispose()
+    {
+        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Clear").Execute();
+    }
+
     [Fact]
     public void RegisterIoCDependencyShip_RegistersAllStrategiesSuccessfully()
     {
-        new App.Scopes.InitCommand().Execute();
-        var scope = Ioc.Resolve<object>("IoC.Scope.Create");
-        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", scope).Execute();
-
         new RegisterIoCDependencyShip().Execute();
 
-        // Ship.Create
+        // Ship.Create (без и с необязательной угловой скоростью)
+        var shipWithAngVel = Ioc.Resolve<Ship>(
+            "Ship.Create",
+            "ship-ang",
+            new NVector(0, 0),
+            new NVector(1, 1),
+            new Angle(new int[] { 0, 360 }),
+            50,
+            5,
+            new Angle(new int[] { 15, 360 })
+        );
+        Assert.Equal(new Angle(new int[] { 15, 360 }), shipWithAngVel.AngleVelocity);
+
         var ship = Ioc.Resolve<Ship>(
             "Ship.Create",
             "ship-ioc",
