@@ -1,12 +1,35 @@
 ---
 name: spacebattle-solid-review
-description: Review SpaceBattle diffs for SOLID boundaries, IoC usage, deterministic command flow, and testable architecture.
+description: Проектировать и проверять изменения SpaceBattle на SOLID, IoC и реальные GoF-роли; применять к изменению типов, контрактов и связей или явному архитектурному ревью.
 ---
 
-# SpaceBattle SOLID Review
+# SOLID и паттерны SpaceBattle
 
-Review the diff together with the relevant ADRs and tests. Report actionable findings with file, line, priority, violated principle, impact, and a minimal fix.
+Сначала открой [карту](../../documentation/PROJECT_MAP.md), затронутый код/тесты, относящиеся [ADR](../../DECISIONS.md) и ID [спецификации](../../documentation/PROJECT_SPEC.md). Не загружай все источники и не превращай ревью одного модуля в переписывание проекта.
 
-Check the endpoint, scheduler, worker, game, and proxy boundaries for SRP. Check that GameProxy preserves the ICommand contract for LSP. Check that workers and submission services depend on factories, receivers, routers, and serializers through abstractions for DIP. Check that new command names and exception policies are registered through IoC instead of requiring endpoint or worker edits for each command. Check deterministic ordering, generation validation, and snapshot metadata.
+## Проверка на конкретном сценарии изменения
 
-Treat architecture documents as proposals unless the implementation and tests confirm them. Distinguish missing tests from incorrect behavior. Avoid style-only findings.
+| Принцип | Вопрос | Проверяемый пример |
+| --- | --- | --- |
+| SRP | Из-за каких независимых причин меняется класс? | Endpoint читает/отвечает, Submit валидирует/передаёт, router выбирает владельца, scheduler выбирает игру; worker не разбирает JSON |
+| OCP | Что нужно менять при новом игровом действии? | Регистрация/фабрика/декодер аргументов; не центральный switch в endpoint или worker |
+| LSP | Сохраняет ли реализация обещания интерфейса? | Receiver/proxy не сообщает Accepted после потери команды; исключения/переполнение/пересылка отражены в контракте |
+| ISP | Нужен ли клиенту каждый метод интерфейса? | ICommand только Execute; приём, lifecycle, снимки и перенос не сводятся в один обязательный интерфейс |
+| DIP | Можно ли заменить внешнюю политику без изменения игры? | Фабрика, логгер, часы, маршруты/хранилище подменяются контрактом/IoC-стратегией |
+
+Не считать любой `new` нарушением: создание семейства — ответственность фабрики/сборки. Не добавлять интерфейс или Builder только ради названия паттерна. Не вводить Singleton.Instance. Проверь scope/lifetime изменяемой зависимости, а не только синтаксис Resolve.
+
+## GoF: роль, а не украшение
+
+- Command — единая исполняемая граница; Composite — упорядоченная MacroCommand, без автоматического rollback.
+- Adapter — типизированный доступ к property bag; Factory — создание адаптеров/команд/воркеров за контрактом.
+- Strategy — выбор обработки, часов/планирования или разрешения; Decorator — RepeatedCommand/индирекция при сохранённом контракте.
+- Chain of Responsibility — приоритет реакций ошибки через router; это таблица стратегий с поиском иерархии, не обязательно цепь объектов.
+- Proxy — целевой контракт поздней доставки при переносе; ещё не реализован в базовом main.
+- State/Builder применять только при конкретных состояниях/поэтапной сборке. Приведи участника, обязанность и тест; перечисление паттернов не считается обоснованием.
+
+## Выход
+
+Для реализации: объясни ответственность новых типов, направление зависимостей и тест изменения поведения. Для ревью: `приоритет → файл:строка → сценарий → нарушенный контракт/принцип → последствие → минимальная правка → проверка`. Отдели дефект, отсутствие теста и архитектурное предложение. Если дефектов не найдено, укажи просмотренную область и ограничения; не сочиняй замечания по стилю.
+
+Проверь, что предложенная правка сохраняет принятые границы и решает запрос пользователя. Обновляй ADR только при реальном выборе. Число классов, очередей или операторов new само по себе не доказательство нарушения.

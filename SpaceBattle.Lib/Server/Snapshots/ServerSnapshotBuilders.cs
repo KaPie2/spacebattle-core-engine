@@ -304,6 +304,7 @@ public sealed class ServerSnapshotDocumentBuilder : IServerSnapshotBuilder
 
 public sealed class RestoredServerBuilder : IServerSnapshotBuilder
 {
+    private readonly Action<string, object, IReadOnlyDictionary<string, IDictionary<string, object>>>? _configureGame;
     private readonly IGameScopeFactory _scopeFactory;
     private readonly IGameCommandFactory _commandFactory;
     private readonly TimeSpan _quantum;
@@ -322,7 +323,8 @@ public sealed class RestoredServerBuilder : IServerSnapshotBuilder
         IGameCommandFactory commandFactory,
         TimeSpan quantum,
         Func<ICommand, Exception, ICommand> exceptionHandler,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null,
+        Action<string, object, IReadOnlyDictionary<string, IDictionary<string, object>>>? configureGame = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(quantum, TimeSpan.Zero);
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
@@ -330,6 +332,7 @@ public sealed class RestoredServerBuilder : IServerSnapshotBuilder
         _quantum = quantum;
         _exceptionHandler = exceptionHandler ?? throw new ArgumentNullException(nameof(exceptionHandler));
         _clock = clock ?? TimeProvider.System;
+        _configureGame = configureGame;
     }
 
     public void BeginServer(int formatVersion, long generation)
@@ -410,6 +413,7 @@ public sealed class RestoredServerBuilder : IServerSnapshotBuilder
                 ).Execute();
             }));
 
+            _configureGame?.Invoke(entry.GameId, scope, objects);
             var scheduled = new ScheduledGame(
                 _quantum,
                 _clock,

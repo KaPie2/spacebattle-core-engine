@@ -1,18 +1,16 @@
 using App;
-using App.Scopes;
 using Moq;
 using SpaceBattle.Lib;
 
 namespace SpaceBattle.Lib.Tests;
 
+[Collection(IoCTestCollection.Name)]
 public class RegisterIoCDependencyCollisionTests
 {
     [Fact]
     public void RegisterDependencies_ResolvesSuccessfully()
     {
-        new InitCommand().Execute();
-        var scope = Ioc.Resolve<object>("IoC.Scope.Create");
-        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", scope).Execute();
+        using var scope = IoCTestScope.Enter();
 
         new RegisterIoCDependencyCollision().Execute();
 

@@ -1,0 +1,48 @@
+namespace SpaceBattle.Server;
+
+public sealed class GameServerOptions
+{
+    public int WorkerCount { get; set; } = 2;
+    public string? RestoreSnapshotPath { get; set; }
+    public string? SaveSnapshotPath { get; set; }
+    public int QueueCapacity { get; set; } = 128;
+    public int QuantumMilliseconds { get; set; } = 10;
+    public int MaxResultConnections { get; set; } = 64;
+    public int ResultCapacity { get; set; } = 128;
+    public int ResultSendTimeoutMilliseconds { get; set; } = 5000;
+    public List<GameOptions> Games { get; set; } = [];
+
+    public void Validate()
+    {
+        if (WorkerCount <= 0 || QueueCapacity <= 0 || QuantumMilliseconds <= 0)
+            throw new ArgumentException("WorkerCount, QueueCapacity and QuantumMilliseconds must be positive.");
+        if (MaxResultConnections <= 0 || ResultCapacity <= 0 || ResultSendTimeoutMilliseconds <= 0)
+            throw new ArgumentException("Result connection, capacity and timeout limits must be positive.");
+        if (Games is null || Games.Count == 0 || Games.Any(game => game is null ||
+            string.IsNullOrWhiteSpace(game.Id) || game.Generation < 0) ||
+            Games.Select(game => game.Id).Distinct(StringComparer.Ordinal).Count() != Games.Count)
+            throw new ArgumentException("Configure games with unique IDs and non-negative generations.");
+        foreach (var game in Games)
+        {
+            if (game.Objects is null || game.Objects.Any(item => item is null ||
+                string.IsNullOrWhiteSpace(item.Id) || item.Position is null || item.Velocity is null ||
+                item.Position.Length == 0 || item.Position.Length != item.Velocity.Length) ||
+                game.Objects.Select(item => item.Id).Distinct(StringComparer.Ordinal).Count() != game.Objects.Count)
+                throw new ArgumentException($"Game '{game.Id}' needs unique objects with matching vector dimensions.");
+        }
+    }
+}
+
+public sealed class GameOptions
+{
+    public string Id { get; set; } = "";
+    public long Generation { get; set; }
+    public List<MovingObjectOptions> Objects { get; set; } = [];
+}
+
+public sealed class MovingObjectOptions
+{
+    public string Id { get; set; } = "";
+    public int[] Position { get; set; } = [];
+    public int[] Velocity { get; set; } = [];
+}

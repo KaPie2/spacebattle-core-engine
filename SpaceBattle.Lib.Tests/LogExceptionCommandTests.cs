@@ -1,28 +1,22 @@
 using System;
 using App;
-using App.Scopes;
 using Moq;
 using SpaceBattle.Lib;
 using Xunit;
 
 namespace SpaceBattle.Lib.Tests
 {
+    [Collection(IoCTestCollection.Name)]
     public class LogExceptionCommandTests : IDisposable
     {
+        private readonly IoCTestScope _scope;
+
         public LogExceptionCommandTests()
         {
-            new InitCommand().Execute();
-
-            var testScope = Ioc.Resolve<object>("IoC.Scope.Create");
-            var setScopeCmd = Ioc.Resolve<object>("IoC.Scope.Current.Set", testScope);
-            setScopeCmd.GetType().GetMethod("Execute")?.Invoke(setScopeCmd, null);
+            _scope = IoCTestScope.Enter();
         }
 
-        public void Dispose()
-        {
-            var clearCmd = Ioc.Resolve<object>("IoC.Scope.Current.Clear");
-            clearCmd.GetType().GetMethod("Execute")?.Invoke(clearCmd, null);
-        }
+        public void Dispose() => _scope.Dispose();
 
         [Fact]
         public void Constructor_NullFailedCommand_ThrowsArgumentNullException()

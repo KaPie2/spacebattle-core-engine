@@ -1,14 +1,16 @@
 using Moq;
 using App;
-using App.Scopes;
 
 namespace SpaceBattle.Lib.Tests;
 
-public class RegisterIoCDependencyMacroCommandTests
+[Collection(IoCTestCollection.Name)]
+public class RegisterIoCDependencyMacroCommandTests : IDisposable
 {
+    private readonly IoCTestScope _scope;
+
     public RegisterIoCDependencyMacroCommandTests()
     {
-        new InitCommand().Execute();
+        _scope = IoCTestScope.Enter();
     }
 
     [Fact]
@@ -31,4 +33,6 @@ public class RegisterIoCDependencyMacroCommandTests
         cmd1.Verify(c => c.Execute(), Times.Once);
         cmd2.Verify(c => c.Execute(), Times.Once);
     }
+
+    public void Dispose() => _scope.Dispose();
 }
