@@ -4,11 +4,12 @@ using Moq;
 
 namespace SpaceBattle.Lib.Tests;
 
-public class RegisterIoCDependencyActionsStopTests
+public class RegisterIoCDependencyActionsStopTests : IDisposable
 {
     public RegisterIoCDependencyActionsStopTests()
     {
         new InitCommand().Execute();
+        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Clear").Execute();
 
         var testScope = Ioc.Resolve<object>("IoC.Scope.Create");
         Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", testScope).Execute();
@@ -27,6 +28,11 @@ public class RegisterIoCDependencyActionsStopTests
                 var rec = (ICommandReceiver)args[1];
                 return new SendCommand(cmd, rec);
             }).Execute();
+    }
+
+    public void Dispose()
+    {
+        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Clear").Execute();
     }
 
     [Fact]
@@ -60,5 +66,25 @@ public class RegisterIoCDependencyActionsStopTests
 
         // Assert
         mockInjectable.Verify(i => i.Inject(It.IsAny<EmptyCommand>()), Times.Once);
+    }
+
+    [Fact]
+    public void ActionsStop_ResolvesByDescriptorAndThrowsOnUnknownOrder()
+    {
+        new RegisterIoCDependencyActionsStop().Execute();
+
+        var mockInjectable = new Mock<ICommandInjectable>();
+        var byDescriptor = Ioc.Resolve<ICommand>("Actions.Stop", new Dictionary<string, object>
+        {
+            { "descriptor", mockInjectable.Object }
+        });
+        Assert.IsType<StopCommand>(byDescriptor);
+        byDescriptor.Execute();
+        byDescriptor.Execute(); // повторный stop безопасен
+        mockInjectable.Verify(i => i.Inject(It.IsAny<EmptyCommand>()), Times.Exactly(2));
+
+        Assert.Throws<ArgumentNullException>(() => new StopCommand(null!));
+        Assert.Throws<KeyNotFoundException>(() =>
+            Ioc.Resolve<ICommand>("Actions.Stop", new Dictionary<string, object> { ["actionId"] = "missing" }));
     }
 }
