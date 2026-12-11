@@ -139,29 +139,37 @@ public class ThreadStopCommandsTests
     public void GameThread_CatchBlock_DispatchesToExceptionHandler()
     {
         new App.Scopes.InitCommand().Execute();
+        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Clear").Execute();
         var scope = Ioc.Resolve<object>("IoC.Scope.Create");
         Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", scope).Execute();
 
-        var handlerExecuted = false;
-        var handlerCommand = new Mock<ICommand>();
-        handlerCommand.Setup(h => h.Execute()).Callback(() => handlerExecuted = true);
+        try
+        {
+            var handlerExecuted = false;
+            var handlerCommand = new Mock<ICommand>();
+            handlerCommand.Setup(h => h.Execute()).Callback(() => handlerExecuted = true);
 
-        var queue = new BlockingCollection<ICommand>();
-        var thread = new GameThread(queue, (cmd, ex) => handlerCommand.Object, scope);
+            var queue = new BlockingCollection<ICommand>();
+            var thread = new GameThread(queue, (cmd, ex) => handlerCommand.Object, scope);
 
-        var failingCommand = new Mock<ICommand>();
-        failingCommand.Setup(c => c.Execute()).Throws(new InvalidOperationException("Test exception"));
+            var failingCommand = new Mock<ICommand>();
+            failingCommand.Setup(c => c.Execute()).Throws(new InvalidOperationException("Test exception"));
 
-        queue.Add(failingCommand.Object);
-        thread.Start();
+            queue.Add(failingCommand.Object);
+            thread.Start();
 
-        // Даем время на выполнение сбойной команды и диспетчеризацию исключения
-        Thread.Sleep(80);
+            // Даем время на выполнение сбойной команды и диспетчеризацию исключения
+            Thread.Sleep(80);
 
-        thread.StopImmediately();
-        thread.Join();
+            thread.StopImmediately();
+            thread.Join();
 
-        Assert.True(handlerExecuted);
+            Assert.True(handlerExecuted);
+        }
+        finally
+        {
+            Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Clear").Execute();
+        }
     }
 
     [Fact]
@@ -220,18 +228,26 @@ public class ThreadStopCommandsTests
     public void RegisterIoCDependencyThreadStopCommands_RegistersSuccessfully()
     {
         new App.Scopes.InitCommand().Execute();
+        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Clear").Execute();
         var scope = Ioc.Resolve<object>("IoC.Scope.Create");
         Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", scope).Execute();
 
-        new RegisterIoCDependencyThreadStopCommands().Execute();
+        try
+        {
+            new RegisterIoCDependencyThreadStopCommands().Execute();
 
-        var queue = new BlockingCollection<ICommand>();
-        var thread = new GameThread(queue, DefaultHandler);
+            var queue = new BlockingCollection<ICommand>();
+            var thread = new GameThread(queue, DefaultHandler);
 
-        var hardStop = Ioc.Resolve<ICommand>("Commands.HardStop", thread);
-        Assert.IsType<HardStopCommand>(hardStop);
+            var hardStop = Ioc.Resolve<ICommand>("Commands.HardStop", thread);
+            Assert.IsType<HardStopCommand>(hardStop);
 
-        var softStop = Ioc.Resolve<ICommand>("Commands.SoftStop", thread);
-        Assert.IsType<SoftStopCommand>(softStop);
+            var softStop = Ioc.Resolve<ICommand>("Commands.SoftStop", thread);
+            Assert.IsType<SoftStopCommand>(softStop);
+        }
+        finally
+        {
+            Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Clear").Execute();
+        }
     }
 }

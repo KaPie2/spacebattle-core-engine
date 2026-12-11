@@ -73,32 +73,40 @@ public class BurnFuelCommandTests
     public void RegisterIoCDependencyBurnFuelCommand_RegistersSuccessfully()
     {
         new App.Scopes.InitCommand().Execute();
+        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Clear").Execute();
         var scope = Ioc.Resolve<object>("IoC.Scope.Create");
         Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", scope).Execute();
 
-        new RegisterIoCDependencyBurnFuelCommand().Execute();
-
-        var fuelableMock = new Mock<IFuelable>();
-        fuelableMock.SetupProperty(f => f.FuelLevel, 50);
-        fuelableMock.SetupGet(f => f.FuelConsumption).Returns(10);
-
-        var commandFromFuelable = Ioc.Resolve<ICommand>("Commands.BurnFuel", fuelableMock.Object);
-        commandFromFuelable.Execute();
-        Assert.Equal(40, fuelableMock.Object.FuelLevel);
-
-        var dict = new Dictionary<string, object>
+        try
         {
-            ["FuelLevel"] = 100,
-            ["FuelConsumption"] = 25
-        };
+            new RegisterIoCDependencyBurnFuelCommand().Execute();
 
-        Ioc.Resolve<App.ICommand>(
-            "IoC.Register",
-            "Adapters.IFuelable",
-            (object[] args) => fuelableMock.Object
-        ).Execute();
+            var fuelableMock = new Mock<IFuelable>();
+            fuelableMock.SetupProperty(f => f.FuelLevel, 50);
+            fuelableMock.SetupGet(f => f.FuelConsumption).Returns(10);
 
-        var commandFromDict = Ioc.Resolve<ICommand>("Commands.BurnFuel", dict);
-        Assert.NotNull(commandFromDict);
+            var commandFromFuelable = Ioc.Resolve<ICommand>("Commands.BurnFuel", fuelableMock.Object);
+            commandFromFuelable.Execute();
+            Assert.Equal(40, fuelableMock.Object.FuelLevel);
+
+            var dict = new Dictionary<string, object>
+            {
+                ["FuelLevel"] = 100,
+                ["FuelConsumption"] = 25
+            };
+
+            Ioc.Resolve<App.ICommand>(
+                "IoC.Register",
+                "Adapters.IFuelable",
+                (object[] args) => fuelableMock.Object
+            ).Execute();
+
+            var commandFromDict = Ioc.Resolve<ICommand>("Commands.BurnFuel", dict);
+            Assert.NotNull(commandFromDict);
+        }
+        finally
+        {
+            Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Clear").Execute();
+        }
     }
 }

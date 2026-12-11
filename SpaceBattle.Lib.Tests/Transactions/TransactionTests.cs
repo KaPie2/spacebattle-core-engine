@@ -156,15 +156,23 @@ public class TransactionTests
     public void RegisterIoCDependencyTransaction_RegistersSuccessfully()
     {
         new App.Scopes.InitCommand().Execute();
+        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Clear").Execute();
         var scope = Ioc.Resolve<object>("IoC.Scope.Create");
         Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", scope).Execute();
 
-        new RegisterIoCDependencyTransaction().Execute();
+        try
+        {
+            new RegisterIoCDependencyTransaction().Execute();
 
-        var tm1 = Ioc.Resolve<ITransactionManager>("Transaction.Manager");
-        Assert.NotNull(tm1);
+            var tm1 = Ioc.Resolve<ITransactionManager>("Transaction.Manager");
+            Assert.NotNull(tm1);
 
-        var tm2 = Ioc.Resolve<ITransactionManager>("Transactions.Manager");
-        Assert.NotNull(tm2);
+            var tm2 = Ioc.Resolve<ITransactionManager>("Transactions.Manager");
+            Assert.NotNull(tm2);
+        }
+        finally
+        {
+            Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Clear").Execute();
+        }
     }
 }
