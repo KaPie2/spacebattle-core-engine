@@ -39,6 +39,7 @@ public sealed class ResultWebSocketSession(ResultChannelRegistry registry, TimeS
             if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
                 await socket.CloseOutputAsync(closeStatus, "Result channel closed.", closing.Token);
             await receiver.WaitAsync(closing.Token);
+            await WaitForClientCloseAsync(socket, closing.Token);
         }
         catch (Exception error) when (error is OperationCanceledException or WebSocketException or IOException)
         {
@@ -48,7 +49,8 @@ public sealed class ResultWebSocketSession(ResultChannelRegistry registry, TimeS
         {
             registry.Close(channel);
             lifetime.Cancel();
-            socket.Abort();
+            if (socket.State is not WebSocketState.Closed and not WebSocketState.Aborted)
+                socket.Abort();
             try { await Task.WhenAll(sender, receiver, abortObserver); }
             catch (Exception error) when (error is OperationCanceledException or WebSocketException or IOException) { }
             finally { registry.Finish(channel); }
@@ -89,5 +91,19 @@ public sealed class ResultWebSocketSession(ResultChannelRegistry registry, TimeS
         var result = await socket.ReceiveAsync(new ArraySegment<byte>(new byte[1]), cancellationToken);
         return result.MessageType == WebSocketMessageType.Close
             ? WebSocketCloseStatus.NormalClosure : WebSocketCloseStatus.PolicyViolation;
+    }
+
+    private static async Task WaitForClientCloseAsync(WebSocket socket, CancellationToken cancellationToken)
+    {
+        if (socket.State != WebSocketState.CloseSent)
+            return;
+
+        var buffer = new byte[128];
+        while (socket.State == WebSocketState.CloseSent)
+        {
+            var result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), cancellationToken);
+            if (result.MessageType == WebSocketMessageType.Close)
+                break;
+        }
     }
 }

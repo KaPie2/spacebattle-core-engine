@@ -1,13 +1,15 @@
 using App;
-using App.Scopes;
 
 namespace SpaceBattle.Lib.Tests;
 
-public class RegisterDependencyCommandInjectableCommandTests
+[Collection(IoCTestCollection.Name)]
+public class RegisterDependencyCommandInjectableCommandTests : IDisposable
 {
+    private readonly IoCTestScope _scope;
+
     public RegisterDependencyCommandInjectableCommandTests()
     {
-        new InitCommand().Execute();
+        _scope = IoCTestScope.Enter();
     }
 
     [Fact]
@@ -25,4 +27,6 @@ public class RegisterDependencyCommandInjectableCommandTests
         Assert.Null(exception2);
         Assert.Null(exception3);
     }
+
+    public void Dispose() => _scope.Dispose();
 }

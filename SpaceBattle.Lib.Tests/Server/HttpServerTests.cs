@@ -14,6 +14,7 @@ using ICommand = SpaceBattle.Lib.ICommand;
 
 namespace SpaceBattle.Lib.Tests.Server;
 
+[Collection(IoCTestCollection.Name)]
 public sealed partial class HttpServerTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);

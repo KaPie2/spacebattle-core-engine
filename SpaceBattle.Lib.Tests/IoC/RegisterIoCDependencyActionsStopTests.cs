@@ -1,17 +1,16 @@
 using App;
-using App.Scopes;
 using Moq;
 
 namespace SpaceBattle.Lib.Tests;
 
-public class RegisterIoCDependencyActionsStopTests
+[Collection(IoCTestCollection.Name)]
+public class RegisterIoCDependencyActionsStopTests : IDisposable
 {
+    private readonly IoCTestScope _scope;
+
     public RegisterIoCDependencyActionsStopTests()
     {
-        new InitCommand().Execute();
-
-        var testScope = Ioc.Resolve<object>("IoC.Scope.Create");
-        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", testScope).Execute();
+        _scope = IoCTestScope.Enter();
 
         var mockReceiver = new Mock<ICommandReceiver>();
         Ioc.Resolve<App.ICommand>("IoC.Register", "Game.CommandReceiver",
@@ -61,4 +60,6 @@ public class RegisterIoCDependencyActionsStopTests
         // Assert
         mockInjectable.Verify(i => i.Inject(It.IsAny<EmptyCommand>()), Times.Once);
     }
+
+    public void Dispose() => _scope.Dispose();
 }
