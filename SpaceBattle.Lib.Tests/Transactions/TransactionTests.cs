@@ -79,11 +79,12 @@ public class TransactionTests
     }
 
     [Fact]
-    public void SetProperty_ThrowsArgumentNullException_WhenKeyIsNull()
+    public void SetProperty_ThrowsArgumentNullException_WhenKeyOrValueIsNull()
     {
         var manager = new TransactionManager();
         manager.BeginTransaction(new Dictionary<string, object>());
         Assert.Throws<ArgumentNullException>(() => manager.SetProperty(null!, "Value"));
+        Assert.Throws<ArgumentNullException>(() => manager.SetProperty("Key", null!));
     }
 
     [Fact]

@@ -15,7 +15,12 @@ public class RegisterIoCDependencyThreadStopCommands : ICommand
         Ioc.Resolve<App.ICommand>(
             "IoC.Register",
             "Commands.SoftStop",
-            (object[] args) => new SoftStopCommand((GameThread)args[0])
+            (object[] args) =>
+            {
+                var thread = (GameThread)args[0];
+                var handler = args.Length > 1 ? (Func<ICommand, Exception, ICommand>?)args[1] : null;
+                return new SoftStopCommand(thread, handler);
+            }
         ).Execute();
     }
 }

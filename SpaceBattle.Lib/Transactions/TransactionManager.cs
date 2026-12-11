@@ -29,6 +29,11 @@ public class TransactionManager : ITransactionManager
             throw new ArgumentNullException(nameof(key));
         }
 
+        if (value is null)
+        {
+            throw new ArgumentNullException(nameof(value));
+        }
+
         _pendingUpdates[key] = value;
     }
 

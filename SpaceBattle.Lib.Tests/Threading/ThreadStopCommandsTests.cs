@@ -67,6 +67,29 @@ public class ThreadStopCommandsTests
     }
 
     [Fact]
+    public void SoftStopCommand_HandlesCommandExceptionAndDrainsRemainingQueue_WhenHandlerProvided()
+    {
+        var queue = new BlockingCollection<ICommand>();
+        var handled = false;
+        var secondExecuted = false;
+        Func<ICommand, Exception, ICommand> handler = (_, _) => new ActionCommand(() => handled = true);
+        var thread = new GameThread(queue, handler);
+
+        var failingCmd = new Mock<ICommand>();
+        failingCmd.Setup(c => c.Execute()).Throws(new InvalidOperationException("boom"));
+        queue.Add(failingCmd.Object);
+        queue.Add(new ActionCommand(() => secondExecuted = true));
+
+        thread.Start();
+        new SoftStopCommand(thread, handler).Execute();
+        thread.Join();
+
+        Assert.True(handled);
+        Assert.True(secondExecuted);
+        Assert.Empty(queue);
+    }
+
+    [Fact]
     public void SoftStopCommand_WhenQueueIsEmpty_StopsThreadImmediately()
     {
         var queue = new BlockingCollection<ICommand>();
@@ -244,6 +267,9 @@ public class ThreadStopCommandsTests
 
             var softStop = Ioc.Resolve<ICommand>("Commands.SoftStop", thread);
             Assert.IsType<SoftStopCommand>(softStop);
+
+            var softStopWithHandler = Ioc.Resolve<ICommand>("Commands.SoftStop", thread, DefaultHandler);
+            Assert.IsType<SoftStopCommand>(softStopWithHandler);
         }
         finally
         {
