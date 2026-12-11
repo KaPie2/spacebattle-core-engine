@@ -5,12 +5,17 @@ public sealed class GameServerOptions
     public int WorkerCount { get; set; } = 2;
     public int QueueCapacity { get; set; } = 128;
     public int QuantumMilliseconds { get; set; } = 10;
+    public int MaxResultConnections { get; set; } = 64;
+    public int ResultCapacity { get; set; } = 128;
+    public int ResultSendTimeoutMilliseconds { get; set; } = 5000;
     public List<GameOptions> Games { get; set; } = [];
 
     public void Validate()
     {
         if (WorkerCount <= 0 || QueueCapacity <= 0 || QuantumMilliseconds <= 0)
             throw new ArgumentException("WorkerCount, QueueCapacity and QuantumMilliseconds must be positive.");
+        if (MaxResultConnections <= 0 || ResultCapacity <= 0 || ResultSendTimeoutMilliseconds <= 0)
+            throw new ArgumentException("Result connection, capacity and timeout limits must be positive.");
         if (Games is null || Games.Count == 0 || Games.Any(game => game is null ||
             string.IsNullOrWhiteSpace(game.Id) || game.Generation < 0) ||
             Games.Select(game => game.Id).Distinct(StringComparer.Ordinal).Count() != Games.Count)

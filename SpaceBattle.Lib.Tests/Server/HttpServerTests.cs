@@ -14,7 +14,7 @@ using ICommand = SpaceBattle.Lib.ICommand;
 
 namespace SpaceBattle.Lib.Tests.Server;
 
-public sealed class HttpServerTests
+public sealed partial class HttpServerTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
 
@@ -204,9 +204,11 @@ public sealed class HttpServerTests
         private readonly GameSession[] _sessions;
         public WebApplication App { get; }
         public GameServerRuntime Runtime { get; }
+        public ResultChannelRegistry Results { get; }
         public HttpClient Client { get; } = new() { Timeout = Timeout };
 
-        private RunningServer(GameServerOptions options, IGameCommandFactory? overrideFactory)
+        private RunningServer(GameServerOptions options, IGameCommandFactory? overrideFactory,
+            Func<ICommand, Exception, ICommand>? overrideHandler)
         {
             options.Validate();
             Action<string> log = message => _logs.Writer.TryWrite(message);
@@ -217,20 +219,25 @@ public sealed class HttpServerTests
             });
             var gameFactory = new ConfiguredGameFactory(_scopes, log);
             _sessions = options.Games.Select(gameFactory.Create).ToArray();
+            Func<ICommand, Exception, ICommand> handler = overrideHandler ??
+                ((command, error) => Ioc.Resolve<ICommand>("Exception.Handler", command, error));
             Runtime = new GameServerRuntime(options.WorkerCount, options.QueueCapacity,
-                TimeSpan.FromMilliseconds(options.QuantumMilliseconds), _sessions, _scopes,
-                (command, error) => Ioc.Resolve<ICommand>("Exception.Handler", command, error));
+                TimeSpan.FromMilliseconds(options.QuantumMilliseconds), _sessions, _scopes, handler);
+            Results = new ResultChannelRegistry(options.MaxResultConnections, options.ResultCapacity);
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
             builder.WebHost.UseUrls("http://127.0.0.1:0");
             builder.Logging.ClearProviders();
             var submissions = new CommandSubmissionService(new ConfiguredRequestValidator(options.Games),
-                overrideFactory ?? gameFactory.CreateCommandFactory(), Runtime);
-            App = ServerApplication.Build(builder, Runtime, submissions);
+                overrideFactory ?? gameFactory.CreateCommandFactory(), Runtime,
+                new CommandResultTracking(Results, handler, error => log(error.ToString())));
+            App = ServerApplication.Build(builder, Runtime, submissions, Results,
+                TimeSpan.FromMilliseconds(options.ResultSendTimeoutMilliseconds));
         }
 
-        public static async Task<RunningServer> Start(GameServerOptions options, IGameCommandFactory? factory = null)
+        public static async Task<RunningServer> Start(GameServerOptions options, IGameCommandFactory? factory = null,
+            Func<ICommand, Exception, ICommand>? handler = null)
         {
-            var server = new RunningServer(options, factory);
+            var server = new RunningServer(options, factory, handler);
             try
             {
                 await server.App.StartAsync();

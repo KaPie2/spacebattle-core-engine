@@ -8,4 +8,6 @@ public static class SubmissionReasons
     public const string UnknownCommand = "UnknownCommand";
     public const string InvalidArguments = "InvalidArguments";
     public const string StaleGeneration = "StaleGeneration";
+    public const string ResultChannelUnavailable = "Result channel unavailable.";
+    public const string ResultChannelFull = "Result channel full.";
 }

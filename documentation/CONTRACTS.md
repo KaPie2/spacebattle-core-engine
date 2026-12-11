@@ -68,7 +68,8 @@
 
 ```csharp
 CommandRequestDto(string GameId, string Command, JsonElement Arguments,
-                  long Generation, string? CommandId = null)
+                  long Generation, string? CommandId = null,
+                  string? ResultChannelId = null)
 CommandAcceptedResponseDto(bool Accepted, string? Reason = null,
                            string? CommandId = null)
 GameSnapshotDto(string GameId, long Generation, JsonElement State)
@@ -77,7 +78,7 @@ ServerSnapshotDto(int FormatVersion, long Generation,
                   IReadOnlyDictionary<string, string> Routes)
 ```
 
-`Submit` вызывает validator → registry.TryGet → factory.Create → receiver.Receive. Обрабатывает InvalidOperationException от создания/приёма как отказ с Reason. Это ещё не полный набор сетевых ошибок. Validator проверяет непустые GameId/Command, Generation >= 0 и не null/undefined Arguments; он не проверяет актуальность поколения или аргументы конкретной команды.
+`Submit` вызывает validator → registry.TryGet → factory.Create → при указанном ResultChannelId резервирует результат и оборачивает команду → receiver.Receive. При отказе резерв освобождается. Обрабатывает InvalidOperationException от создания/приёма как отказ с Reason. Validator проверяет непустые GameId/Command, Generation >= 0 и не null/undefined Arguments; при ResultChannelId требует непустой CommandId длиной до 128 символов. Актуальность поколения проверяет ConfiguredRequestValidator, аргументы команды — зарегистрированная фабрика.
 
 `GameCommandRouter.Route` отдельно возвращает `Accepted`, `GameNotFound`, `QueueFull`. GameServerRuntime переводит отказы router в причины отказа Submission. `GameThread.Receive` вызывает блокирующий Add; `ScheduledGame.Receive` — обычный Queue.Enqueue. Не считать все реализации ICommandReceiver потокобезопасными/неблокирующими.
 
@@ -95,11 +96,33 @@ Router сначала перебирает типы команды (конкре
 Версия `feature/server-endpoints`, SHA `f945af1`; реализация интегрирована в рабочее дерево feature_ioc 11.12.2026.
 
 - `POST /commands` использует `CommandRequestDto` и возвращает `CommandAcceptedResponseDto` из №54.
-- HTTP 202 — принято; 400 — некорректный запрос/команда/аргументы; 404 — неизвестная игра; 409 — несовпадение generation; 429 — лимит незавершённых команд воркера; 503 — приём остановлен.
-- `generation` сравнивается с конфигурацией игры, автоматической смены поколения нет. `commandId` необязателен, возвращается в ответе и логе; дедупликация не реализована.
+- HTTP 202 — принято; 400 — некорректный запрос/команда/аргументы; 404 — неизвестная игра; 409 — несовпадение generation или недоступный канал; 429 — лимит незавершённых команд воркера или результатов канала; 503 — приём остановлен.
+- `generation` сравнивается с конфигурацией игры, автоматической смены поколения нет. `commandId` необязателен только без `resultChannelId`; возвращается в ответе, логе и результате; дедупликация не реализована.
 - `GameServerRuntime` соединяет registry и router. Лимит покрывает всё принятое незавершённое исполнение воркера; квота освобождается после команды и обработки ошибки.
 - Фабрика проверяет аргументы при приёме. Игровые объекты и адаптеры разрешаются при Execute на воркере в игровом скоупе.
 - Остановка закрывает приём, дожидается принятых команд и Join потоков. Она кооперативная и требует завершающихся команд/обработчиков.
-- Отдельный сетевой результат и WebSocket пока не реализованы. Их формат и доставка определяются на следующем этапе.
+- WebSocket и сетевой результат добавлены поверх базы `43b553e`; контракт описан ниже. Выполнение новых тестов пока не подтверждено.
 
 Код и инструкция: [PR №55](https://github.com/KaPie2/spacebattle-core-engine/pull/55). Инструкция запуска — в README.
+
+## WebSocket results v1
+
+Выбор и wire-примеры — ADR-015 в [DECISIONS](../DECISIONS.md). `GET /ws/results`, обязательный subprotocol `spacebattle.results.v1`. Сначала сервер отправляет `ready` с `version:1` и случайным `resultChannelId`. Клиент передаёт канал в POST /commands; игровые команды через WS не принимаются (закрытие 1008). Неизвестный/закрытый канал даёт HTTP 409, reason `Result channel unavailable.`; полный канал — 429, `Result channel full.`. При отсутствии канала сохраняется прежний HTTP-режим. Неверный upgrade/subprotocol — 400; превышение числа соединений — 429; остановка — 503.
+
+В [CommandResults.cs](../SpaceBattle.Lib/Server/Submission/CommandResults.cs):
+
+```csharp
+CommandResultErrorDto(string Code, string Message)
+CommandResultDto(string GameId, long Generation, string CommandId,
+                 string Status, CommandResultErrorDto? Error = null)
+// Также сериализуются Type = "commandResult", Version = 1.
+ICommandResultChannels.Reserve(string channelId) // → ICommandResultReservation
+ICommandResultReservation.Publish(CommandResultDto result) // void, неблокирующий, не бросает
+ICommandResultReservation.Dispose() // освобождает неопубликованный резерв
+```
+
+JSON использует camelCase. Status: `succeeded` или `failed`; error.code: `execution_failed` либо `error_handler_failed`. Нет состояния игры, CLR-типов, stack trace. Результат исходного Execute не подменяется успехом реакции. Обработка выполняется в scope игры; исключение реакции не маршрутизируется повторно. В композиции используется завершающее логирование; асинхронный retry не входит в семантику v1.
+
+`ResultChannelRegistry` ограничивает число сессий; `ResultChannel` — всё зарезервированное, буферизованное и отправляемое по каналу. `ResultWebSocketSession` имеет одного sender и одного receiver; отправка и close ограничены тайм-аутом. Настройки: `MaxResultConnections=64`, `ResultCapacity=128`, `ResultSendTimeoutMilliseconds=5000`, все строго положительны.
+
+Разрыв не отменяет принятую работу; результаты старого канала не переносятся на новый. Нет replay, дедупликации или подтверждения получения клиентом. Между HTTP-ответом и WS-результатом нет порядка; между играми нет общего FIFO. При shutdown закрывается приём, runtime завершает принятое, затем каналы дренируются в пределах тайм-аута и закрываются с 1001 либо прерываются. Зависший Execute принудительно не прерывается.

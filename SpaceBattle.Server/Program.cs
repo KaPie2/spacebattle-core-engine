@@ -17,10 +17,14 @@ var scopes = new GameScopeFactory(() =>
 });
 var games = new ConfiguredGameFactory(scopes, Console.WriteLine);
 var sessions = options.Games.Select(games.Create).ToArray();
+Func<ICommand, Exception, ICommand> handler =
+    (command, error) => Ioc.Resolve<ICommand>("Exception.Handler", command, error);
 await using var runtime = new GameServerRuntime(options.WorkerCount, options.QueueCapacity,
-    TimeSpan.FromMilliseconds(options.QuantumMilliseconds), sessions, scopes,
-    (command, error) => Ioc.Resolve<ICommand>("Exception.Handler", command, error));
+    TimeSpan.FromMilliseconds(options.QuantumMilliseconds), sessions, scopes, handler);
+var results = new ResultChannelRegistry(options.MaxResultConnections, options.ResultCapacity);
+var tracking = new CommandResultTracking(results, handler, error => Console.Error.WriteLine(error));
 var submissions = new CommandSubmissionService(new ConfiguredRequestValidator(options.Games),
-    games.CreateCommandFactory(), runtime);
-await using var app = ServerApplication.Build(builder, runtime, submissions);
+    games.CreateCommandFactory(), runtime, tracking);
+await using var app = ServerApplication.Build(builder, runtime, submissions, results,
+    TimeSpan.FromMilliseconds(options.ResultSendTimeoutMilliseconds));
 await app.RunAsync();

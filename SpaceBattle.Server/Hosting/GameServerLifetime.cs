@@ -2,7 +2,7 @@ using SpaceBattle.Lib.Server;
 
 namespace SpaceBattle.Server;
 
-public sealed class GameServerLifetime(GameServerRuntime runtime) : IHostedService
+public sealed class GameServerLifetime(GameServerRuntime runtime, Func<Task>? stop = null) : IHostedService
 {
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -11,5 +11,5 @@ public sealed class GameServerLifetime(GameServerRuntime runtime) : IHostedServi
         return Task.CompletedTask;
     }
 
-    public Task StopAsync(CancellationToken cancellationToken) => runtime.StopAsync();
+    public Task StopAsync(CancellationToken cancellationToken) => stop?.Invoke() ?? runtime.StopAsync();
 }
