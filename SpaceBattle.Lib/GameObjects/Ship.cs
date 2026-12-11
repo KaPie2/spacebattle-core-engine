@@ -20,13 +20,35 @@ public class Ship : IMovingObject, IRotatingObject
     public NVector Position
     {
         get => _position;
-        set => _position = value ?? throw new ArgumentNullException(nameof(value));
+        set
+        {
+            if (value is null)
+            {
+                throw new ArgumentNullException(nameof(value));
+            }
+            if (value.Size != _velocity.Size)
+            {
+                throw new ArgumentException("Размерности векторов позиции и скорости должны совпадать.", nameof(value));
+            }
+            _position = value;
+        }
     }
 
     public NVector Velocity
     {
         get => _velocity;
-        set => _velocity = value ?? throw new ArgumentNullException(nameof(value));
+        set
+        {
+            if (value is null)
+            {
+                throw new ArgumentNullException(nameof(value));
+            }
+            if (value.Size != _position.Size)
+            {
+                throw new ArgumentException("Размерности векторов позиции и скорости должны совпадать.", nameof(value));
+            }
+            _velocity = value;
+        }
     }
 
     public Angle Angle
@@ -140,6 +162,7 @@ public class Ship : IMovingObject, IRotatingObject
             Position = posCoords,
             Velocity = velCoords,
             Direction = new int[] { Angle.Degrees, Angle.Denominator },
+            AngleVelocity = new int[] { AngleVelocity.Degrees, AngleVelocity.Denominator },
             FuelLevel = FuelLevel,
             FuelConsumption = FuelConsumption
         };
@@ -162,13 +185,21 @@ public class Ship : IMovingObject, IRotatingObject
             throw new ArgumentException("Снимок корабля содержит некорректные геометрические данные.", nameof(snapshot));
         }
 
+        if (snapshot.AngleVelocity is not null && snapshot.AngleVelocity.Length < 2)
+        {
+            throw new ArgumentException("Снимок корабля содержит некорректную угловую скорость.", nameof(snapshot));
+        }
+
+        var angleVelocity = snapshot.AngleVelocity is not null ? new Angle(snapshot.AngleVelocity) : null;
+
         return new Ship(
             snapshot.ShipId,
             new NVector(snapshot.Position),
             new NVector(snapshot.Velocity),
             new Angle(snapshot.Direction),
             snapshot.FuelLevel,
-            snapshot.FuelConsumption
+            snapshot.FuelConsumption,
+            angleVelocity
         );
     }
 

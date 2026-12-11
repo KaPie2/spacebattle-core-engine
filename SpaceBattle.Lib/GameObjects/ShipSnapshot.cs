@@ -16,6 +16,9 @@ public class ShipSnapshot
     [JsonPropertyName("direction")]
     public int[] Direction { get; set; } = Array.Empty<int>();
 
+    [JsonPropertyName("angleVelocity")]
+    public int[]? AngleVelocity { get; set; }
+
     [JsonPropertyName("fuelLevel")]
     public int FuelLevel { get; set; }
 

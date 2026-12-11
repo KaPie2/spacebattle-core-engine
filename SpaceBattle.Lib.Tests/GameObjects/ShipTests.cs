@@ -64,6 +64,8 @@ public class ShipTests
 
         Assert.Throws<ArgumentNullException>(() => ship.Position = null!);
         Assert.Throws<ArgumentNullException>(() => ship.Velocity = null!);
+        Assert.Throws<ArgumentException>(() => ship.Position = new NVector(1, 2, 3));
+        Assert.Throws<ArgumentException>(() => ship.Velocity = new NVector(1, 2, 3));
         Assert.Throws<ArgumentNullException>(() => ship.Angle = null!);
         Assert.Throws<ArgumentNullException>(() => ship.AngleVelocity = null!);
         Assert.Throws<ArgumentOutOfRangeException>(() => ship.FuelLevel = -5);
@@ -123,7 +125,8 @@ public class ShipTests
             new NVector(5, -5),
             new Angle(new int[] { 90, 360 }),
             75,
-            12
+            12,
+            new Angle(new int[] { 15, 360 })
         );
 
         var snapshot = ship.CreateSnapshot();
@@ -131,6 +134,7 @@ public class ShipTests
         Assert.Equal(new int[] { 100, 200 }, snapshot.Position);
         Assert.Equal(new int[] { 5, -5 }, snapshot.Velocity);
         Assert.Equal(new int[] { 90, 360 }, snapshot.Direction);
+        Assert.Equal(new int[] { 15, 360 }, snapshot.AngleVelocity);
         Assert.Equal(75, snapshot.FuelLevel);
         Assert.Equal(12, snapshot.FuelConsumption);
 
@@ -142,6 +146,7 @@ public class ShipTests
         Assert.Equal(ship.Position, restored.Position);
         Assert.Equal(ship.Velocity, restored.Velocity);
         Assert.Equal(ship.Angle, restored.Angle);
+        Assert.Equal(ship.AngleVelocity, restored.AngleVelocity);
         Assert.Equal(ship.FuelLevel, restored.FuelLevel);
         Assert.Equal(ship.FuelConsumption, restored.FuelConsumption);
 
@@ -181,5 +186,29 @@ public class ShipTests
         Assert.Throws<ArgumentException>(() => Ship.FromSnapshot(new ShipSnapshot { Position = new[] { 1 }, Velocity = null!, Direction = new[] { 0, 8 } }));
         Assert.Throws<ArgumentException>(() => Ship.FromSnapshot(new ShipSnapshot { Position = new[] { 1 }, Velocity = new[] { 1 }, Direction = null! }));
         Assert.Throws<ArgumentException>(() => Ship.FromSnapshot(new ShipSnapshot { Position = new[] { 1 }, Velocity = new[] { 1 }, Direction = new[] { 0 } }));
+        Assert.Throws<ArgumentException>(() => Ship.FromSnapshot(new ShipSnapshot { Position = new[] { 1 }, Velocity = new[] { 1 }, Direction = new[] { 0, 8 }, AngleVelocity = new[] { 1 } }));
+
+        var legacyShip = Ship.FromSnapshot(new ShipSnapshot { ShipId = "legacy", Position = new[] { 1, 2 }, Velocity = new[] { 3, 4 }, Direction = new[] { 1, 8 }, FuelLevel = 10, FuelConsumption = 2 });
+        Assert.Equal(new Angle(new int[] { 0, 8 }), legacyShip.AngleVelocity);
+    }
+
+    [Fact]
+    public void Ship_WorksWithMoveCommandAndRotateCommand()
+    {
+        var ship = new Ship(
+            "ship-lsp",
+            new NVector(1, 2),
+            new NVector(3, 4),
+            new Angle(new int[] { 1, 8 }),
+            50,
+            5,
+            new Angle(new int[] { 2, 8 })
+        );
+
+        new MoveCommand(ship).Execute();
+        new RotateCommand(ship).Execute();
+
+        Assert.Equal(new NVector(4, 6), ship.Position);
+        Assert.Equal(new Angle(new int[] { 3, 8 }), ship.Angle);
     }
 }
