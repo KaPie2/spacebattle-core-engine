@@ -4,13 +4,13 @@
 
 Учебный проект по объектно-ориентированному анализу и проектированию: игровое ядро и сервер космических боёв. Клиенты задают действия кораблей, сервер последовательно исполняет команды каждой игры. Главная инженерная цель — добавлять правила композициями и регистрациями IoC, сохраняя изоляцию игр и проверяемые контракты.
 
-В репозитории есть библиотека .NET 8 и тесты. Команды, адаптеры, обработка ошибок, потоки, маршрутизатор и планировщик реализованы; отдельного запускаемого HTTP/WebSocket-хоста пока нет. Сетевой сценарий — ближайший этап, перенос и восстановление — последующие. Точное состояние: [сводка проверок](documentation/CURRENT_STATE.md).
+В этой ветке есть библиотека .NET 8 и тесты. Команды, адаптеры, обработка ошибок, потоки, маршрутизатор и планировщик реализованы. HTTP-хост подготовлен отдельно в [PR №55](https://github.com/KaPie2/spacebattle-core-engine/pull/55); его код пока не входит в `feature_ioc`. WebSocket, перенос и восстановление остаются отдельными этапами. Точное состояние: [сводка проверок](documentation/CURRENT_STATE.md).
 
 ## С чего начать
 
 - Агенту: [AGENTS.md](AGENTS.md), затем [карта проекта и зависимостей](documentation/PROJECT_MAP.md).
 - Разработчику: [описание и бизнес-требования](documentation/PROJECT_SPEC.md), [контракты](documentation/CONTRACTS.md), [проверки](documentation/TESTING.md).
-- Для планирования: [roadmap](ROADMAP.md), [архитектурные решения](DECISIONS.md), [приоритеты источников](documentation/SOURCES.md).
+- Для планирования: [roadmap](ROADMAP.md), [архитектурные решения](DECISIONS.md), [правила формулирования требований](documentation/REQUIREMENTS_POLICY.md).
 - Полный навигатор: [documentation/README.md](documentation/README.md).
 
 ## Сборка и тесты
@@ -24,7 +24,7 @@ dotnet build SpaceBattle.sln --configuration Release
 dotnet test SpaceBattle.sln --configuration Release --collect "XPlat Code Coverage"
 ```
 
-Команда запуска сервера, конфигурация и примеры сетевых запросов появятся вместе с хостом. Сейчас `dotnet run` для решения не является серверной демонстрацией. Существующий сквозной сценарий движения проверяет [GameThreadIntegrationTests](SpaceBattle.Lib.Tests/Integration/GameThreadIntegrationTests.cs).
+Инструкция запуска HTTP-сервера находится в ветке `feature/server-endpoints` (PR №55). В текущей ветке `dotnet run` для решения не является серверной демонстрацией. Существующий сквозной сценарий движения проверяет [GameThreadIntegrationTests](SpaceBattle.Lib.Tests/Integration/GameThreadIntegrationTests.cs).
 
 ## Структура
 
@@ -33,9 +33,9 @@ dotnet test SpaceBattle.sln --configuration Release --collect "XPlat Code Covera
 | [SpaceBattle.Lib](SpaceBattle.Lib) | Команды, геометрия, кодогенерация, коллизии, IoC, потоки и прикладные серверные контракты |
 | [SpaceBattle.Lib.Tests](SpaceBattle.Lib.Tests) | Модульные и интеграционные тесты; каталоги соответствуют подсистемам |
 | [Common](Common) | Внешний учебный runtime IoC/scopes |
-| [documentation](documentation) | Спецификация, карта, источники, текущее состояние и контекст |
+| [documentation](documentation) | Самостоятельная спецификация, карта, текущее состояние и контекст |
 | [skills](skills) | Пять навыков агента; выбор задаётся в AGENTS.md |
-| [scripts](scripts) | Проверка целостности харнесса и строгая проверка покрытия |
+| [scripts](scripts) | Локальная проверка Markdown-ссылок и структуры навыков |
 
 ## Команда ФИТ-241
 

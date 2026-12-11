@@ -15,8 +15,8 @@
 | Жизненный цикл потока | [GameThread](../SpaceBattle.Lib/Threading/GameThread.cs), [CommandExecution](../SpaceBattle.Lib/Threading/CommandExecution.cs) | [GameThreadTests](../SpaceBattle.Lib.Tests/Threading/GameThreadTests.cs), [нагрузка](../SpaceBattle.Lib.Tests/Threading/GameThreadLoadTests.cs) | АР-08; server-contracts |
 | Снимки/миграция | [DTO и сериализатор](../SpaceBattle.Lib/Server/Submission/CommandSubmission.cs), [фабрика scope](../SpaceBattle.Lib/Server/Scopes/GameScopeFactory.cs) | [JsonServerSnapshotSerializerTests](../SpaceBattle.Lib.Tests/Server/JsonServerSnapshotSerializerTests.cs); тестов миграции в этой базе нет | АР-09/10/11; server-contracts |
 | Коллизии | [Collisions](../SpaceBattle.Lib/Collisions), IMovingObject/Geometry | [Collisions](../SpaceBattle.Lib.Tests/Collisions) | ЯД-09; SOLID, testing |
-| CI/покрытие | [workflow](../.github/workflows/ci.yml), [csproj тестов](../SpaceBattle.Lib.Tests/SpaceBattle.Lib.Tests.csproj), [TESTING](TESTING.md) | [скрипты проверки](../scripts) | НФ-01/02; testing |
-| Новое требование/продолжение | [SOURCES](SOURCES.md), [спецификация](PROJECT_SPEC.md), [контекст](context/current.md) | Проверки затронутого модуля | context |
+| CI/покрытие | [workflow](../.github/workflows/ci.yml), [csproj тестов](../SpaceBattle.Lib.Tests/SpaceBattle.Lib.Tests.csproj), [TESTING](TESTING.md) | Отчёт Coverlet конкретного запуска; строгий gate — задача К2 | НФ-01/02; testing |
+| Новое требование/продолжение | [Правила требований](REQUIREMENTS_POLICY.md), [спецификация](PROJECT_SPEC.md), [контекст](context/current.md) | Проверки затронутого модуля | context |
 
 Имена навыков полностью раскрыты в [AGENTS.md](../AGENTS.md). Поиск символа: `rg -n 'SymbolName' SpaceBattle.Lib SpaceBattle.Lib.Tests`. Не искать по `bin/`, `obj/`, `artifacts/`.
 
@@ -78,7 +78,7 @@ flowchart LR
 | ScheduledGame._commands | Игровые команды одной игры | После передачи worker только её владелец | Queue без лимита; внешний параллельный Receive недопустим |
 | GameScheduler._readyGames + _queuedGames | Ссылки на готовые игры, без дублей по ссылке | Только worker | Round-robin; не хранит копии команд |
 
-`GameProxy._pendingCommands` и `_forwarding` обсуждаются в S1/S2 для PR №52; в этой базе их нет. Их наличие само по себе не дефект. Не удалять очередь по названию без анализа владения, доставки и тестов.
+`GameProxy._pendingCommands` и `_forwarding` относятся к отдельному PR №52; в этой базе их нет. Их наличие само по себе не дефект. Не удалять очередь по названию без анализа владения, доставки и тестов.
 
 ## Радиус изменения
 
@@ -96,3 +96,10 @@ flowchart LR
 ## Что не искать как готовую реализацию
 
 На базовом SHA нет отдельного `Server`-хоста, HTTP/WebSocket endpoint, GameProxy, supervisor, восстановления JSON в работающий сервер, агрегата Ship, Fuel/TransactionManager, SoftStopCommand/HardStopCommand. `StopCommand` — остановка вложенного действия. `NVector` расположен в файле `Geometry/Vector.cs`, `RepeatOnceCommand` — в `IoC/RepeatedCommand.cs`, DTO/интерфейсы/сериализатор — совместно в `Server/Submission/CommandSubmission.cs`.
+
+
+## Следующее объединение с серверной веткой
+
+В [PR №55](https://github.com/KaPie2/spacebattle-core-engine/pull/55), SHA `f945af1`, есть проект `SpaceBattle.Server`, HTTP-вход `CommandEndpoint`, сборка `ServerApplication`, конфигурация и `GameServerRuntime`. Там реализованы связи Service → Registry → Router → Worker и кооперативная остановка. `HttpServerTests` проверяют сеть, реальные скоупы, перегрузку и завершение потоков.
+
+Эти пути отсутствуют в Git-дереве текущей ветки. Верхние диаграммы описывают только её базу `b802466`. После объединения заменить пунктирные связи и дополнить реальные зависимости; не создавать второй серверный хост по старой карте. WebSocket остаётся следующим этапом.
