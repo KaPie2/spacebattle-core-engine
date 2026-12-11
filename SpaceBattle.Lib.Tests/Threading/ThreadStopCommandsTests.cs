@@ -70,21 +70,21 @@ public class ThreadStopCommandsTests
     public void SoftStopCommand_HandlesCommandExceptionAndDrainsRemainingQueue_WhenHandlerProvided()
     {
         var queue = new BlockingCollection<ICommand>();
-        var handled = false;
+        var handledBySoftStop = false;
         var secondExecuted = false;
-        Func<ICommand, Exception, ICommand> handler = (_, _) => new ActionCommand(() => handled = true);
-        var thread = new GameThread(queue, handler);
+        Func<ICommand, Exception, ICommand> softStopHandler = (_, _) => new ActionCommand(() => handledBySoftStop = true);
+        var thread = new GameThread(queue, DefaultHandler);
 
         var failingCmd = new Mock<ICommand>();
         failingCmd.Setup(c => c.Execute()).Throws(new InvalidOperationException("boom"));
+        queue.Add(new SoftStopCommand(thread, softStopHandler));
         queue.Add(failingCmd.Object);
         queue.Add(new ActionCommand(() => secondExecuted = true));
 
         thread.Start();
-        new SoftStopCommand(thread, handler).Execute();
         thread.Join();
 
-        Assert.True(handled);
+        Assert.True(handledBySoftStop);
         Assert.True(secondExecuted);
         Assert.Empty(queue);
     }
