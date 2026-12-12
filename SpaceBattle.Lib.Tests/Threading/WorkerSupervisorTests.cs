@@ -4,6 +4,48 @@ namespace SpaceBattle.Lib.Tests;
 
 public class WorkerSupervisorTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FailedReplacement_RetainsPendingUntilSuccessfulStart(bool failStart)
+    {
+        var pending = new GameCommandMessage("g", new EmptyCommand());
+        var old = new Mock<ISupervisedWorker>();
+        old.SetupGet(worker => worker.WorkerId).Returns("w");
+        old.SetupGet(worker => worker.AssignedGames).Returns(["g"]);
+        old.SetupGet(worker => worker.IsFaulted).Returns(true);
+        old.SetupSequence(worker => worker.DrainPendingCommands())
+            .Returns([pending]).Returns(Array.Empty<GameCommandMessage>());
+        var failed = new Mock<ISupervisedWorker>();
+        failed.Setup(worker => worker.Start()).Throws(new InvalidOperationException("start failed"));
+        var replacement = new Mock<ISupervisedWorker>();
+        replacement.SetupGet(worker => worker.WorkerId).Returns("w");
+        replacement.SetupGet(worker => worker.AssignedGames).Returns(["g"]);
+        replacement.Setup(worker => worker.TryEnqueue(It.IsAny<GameCommandMessage>())).Returns(true);
+        int attempts = 0;
+        var factory = new DelegateWorkerFactory((_, _, commands) =>
+        {
+            Assert.Equal(new[] { pending }, commands);
+            if (++attempts == 1)
+            {
+                if (failStart) return failed.Object;
+                throw new InvalidOperationException("factory failed");
+            }
+            return replacement.Object;
+        });
+        var router = new GameCommandRouter();
+        var supervisor = new WorkerSupervisor(router, factory);
+        supervisor.RegisterWorker(old.Object);
+
+        Assert.Throws<InvalidOperationException>(() => supervisor.TryRecoverFaultedWorker("w"));
+        Assert.Same(old.Object, supervisor.GetWorker("w"));
+        Assert.True(supervisor.TryRecoverFaultedWorker("w"));
+        Assert.Same(replacement.Object, supervisor.GetWorker("w"));
+        Assert.Equal(CommandRoutingResult.Accepted, router.Route("g", new EmptyCommand()));
+        old.Verify(worker => worker.DrainPendingCommands(), Times.Once);
+        if (failStart) failed.Verify(worker => worker.StopAndRevokeOwnership(), Times.Once);
+    }
+
     [Fact]
     public void Supervisor_ValidatesArgumentsAndDuplicateWorkers()
     {

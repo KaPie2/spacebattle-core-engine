@@ -38,6 +38,7 @@ public sealed class WorkerSupervisor
     private readonly InFlightCommandPolicy _inFlightPolicy;
     private readonly Action<GameCommandMessage, Exception?>? _onUnresolvedInFlight;
     private readonly Dictionary<string, ISupervisedWorker> _workers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, IReadOnlyList<GameCommandMessage>> _recoveryPending = new(StringComparer.Ordinal);
 
     public WorkerSupervisor(
         GameCommandRouter router,
@@ -99,25 +100,36 @@ public sealed class WorkerSupervisor
 
             current.StopAndRevokeOwnership();
 
-            var restoreQueue = new List<GameCommandMessage>();
-            if (current.InFlightCommand is { } inFlight)
+            if (!_recoveryPending.TryGetValue(workerId, out var restoreQueue))
             {
-                if (_inFlightPolicy == InFlightCommandPolicy.Requeue)
+                var pending = new List<GameCommandMessage>();
+                if (current.InFlightCommand is { } inFlight)
                 {
-                    restoreQueue.Add(inFlight);
+                    if (_inFlightPolicy == InFlightCommandPolicy.Requeue)
+                    {
+                        pending.Add(inFlight);
+                    }
+                    else
+                    {
+                        _onUnresolvedInFlight?.Invoke(inFlight, current.FatalError);
+                    }
                 }
-                else
-                {
-                    _onUnresolvedInFlight?.Invoke(inFlight, current.FatalError);
-                }
+
+                pending.AddRange(current.DrainPendingCommands());
+                restoreQueue = pending;
+                _recoveryPending.Add(workerId, restoreQueue);
             }
 
-            restoreQueue.AddRange(current.DrainPendingCommands());
-
             var replacement = _factory.CreateReplacement(current.WorkerId, current.AssignedGames, restoreQueue);
-            replacement.Start();
+            try { replacement.Start(); }
+            catch
+            {
+                replacement.StopAndRevokeOwnership();
+                throw;
+            }
 
             _workers[workerId] = replacement;
+            _recoveryPending.Remove(workerId);
             foreach (var gameId in replacement.AssignedGames)
             {
                 _router.SetRoute(gameId, replacement);

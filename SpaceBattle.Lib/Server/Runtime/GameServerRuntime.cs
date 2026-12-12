@@ -17,6 +17,9 @@ public sealed class GameServerRuntime : IGameReceiverRegistry, IAsyncDisposable
     private Task? _shutdown;
     private Exception? _recoveryError;
     private int _replacements;
+    private readonly TaskCompletionSource<Exception> _recoveryFailure = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Task<Exception> RecoveryFailure => _recoveryFailure.Task;
 
     public GameServerRuntime(int workerCount, int capacity, TimeSpan quantum,
         IReadOnlyList<GameSession> games, IGameScopeFactory scopes,
@@ -91,13 +94,31 @@ public sealed class GameServerRuntime : IGameReceiverRegistry, IAsyncDisposable
         catch (OperationCanceledException) when (_monitorStop.IsCancellationRequested) { }
         catch (Exception error)
         {
-            lock (_lifecycle) { _recoveryError = error; _accepting = false; }
+            lock (_lifecycle) FailRecovery(error);
         }
     }
 
     private void Recover()
     {
-        _supervisor.RecoverFaultedWorkers();
+        try { _supervisor.RecoverFaultedWorkers(); }
+        finally
+        {
+            // Publish only replacements that the supervisor has successfully started.
+            for (int index = 0; index < _workers.Length; index++)
+            {
+                var current = (WorkerHost)_supervisor.GetWorker(_workers[index].WorkerId);
+                if (ReferenceEquals(current, _workers[index])) continue;
+                _workers[index] = current;
+                Interlocked.Increment(ref _replacements);
+            }
+        }
+    }
+
+    private void FailRecovery(Exception error)
+    {
+        _recoveryError ??= error;
+        _accepting = false;
+        _recoveryFailure.TrySetResult(_recoveryError);
     }
 
     private void Receive(string gameId, ICommand command)
@@ -138,6 +159,11 @@ public sealed class GameServerRuntime : IGameReceiverRegistry, IAsyncDisposable
                 await Task.Delay(10);
             }
         }
+        catch (Exception error)
+        {
+            lock (_lifecycle) FailRecovery(error);
+            throw;
+        }
         finally
         {
             foreach (var worker in _workers) worker.StopAndRevokeOwnership();
@@ -162,8 +188,6 @@ public sealed class GameServerRuntime : IGameReceiverRegistry, IAsyncDisposable
             var replacement = previous.CreateReplacement();
             foreach (var message in pendingCommands)
                 if (!replacement.TryEnqueue(message)) throw new InvalidOperationException("Recovery backlog exceeds capacity.");
-            runtime._workers[index] = replacement;
-            Interlocked.Increment(ref runtime._replacements);
             return replacement;
         }
     }

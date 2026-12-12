@@ -22,13 +22,30 @@ public static class ServerApplication
         }
         async Task Drain()
         {
-            await runtime.StopAsync();
+            try { await runtime.StopAsync(); }
+            catch (Exception failure)
+            {
+                if (results is not null)
+                {
+                    try { await results.AbortAsync(timeout); }
+                    catch (Exception cleanupFailure) { throw new AggregateException(failure, cleanupFailure); }
+                }
+                throw;
+            }
             if (results is not null) await results.DrainAsync(timeout);
             if (afterStop is not null) await afterStop();
         }
         builder.Services.AddTransient<IHostedService>(_ => new GameServerLifetime(runtime, Stop));
         builder.WebHost.ConfigureKestrel(server => server.Limits.MaxRequestBodySize = 16 * 1024);
         var app = builder.Build();
+        async Task ObserveRecoveryFailure()
+        {
+            try { await runtime.RecoveryFailure.WaitAsync(app.Lifetime.ApplicationStopping); }
+            catch (OperationCanceledException) when (app.Lifetime.ApplicationStopping.IsCancellationRequested) { return; }
+            results?.AbortAll();
+            app.Lifetime.StopApplication();
+        }
+        _ = ObserveRecoveryFailure();
         // Closing admission as soon as shutdown begins also covers still-open connections.
         app.Lifetime.ApplicationStopping.Register(() => { _ = Stop(); });
         if (results is not null)

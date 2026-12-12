@@ -265,8 +265,8 @@ public sealed partial class HttpServerTests
             try { await App.StopAsync().WaitAsync(Timeout); }
             finally
             {
-                await Runtime.DisposeAsync();
-                await App.DisposeAsync();
+                try { await Runtime.DisposeAsync(); }
+                finally { await App.DisposeAsync(); }
             }
         }
     }
