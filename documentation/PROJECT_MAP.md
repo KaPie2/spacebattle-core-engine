@@ -113,3 +113,9 @@ flowchart LR
 - Проверка сети, scopes, перегрузки и завершения: [HttpServerTests](../SpaceBattle.Lib.Tests/Server/HttpServerTests.cs).
 
 - Результаты: [ResultChannelRegistry](../SpaceBattle.Server/Results/ResultChannelRegistry.cs) владеет каналами, [ResultChannel](../SpaceBattle.Server/Results/ResultChannel.cs) — резервами/буфером, [ResultWebSocketSession](../SpaceBattle.Server/Results/ResultWebSocketSession.cs) — sender/receiver и их завершением. [WebSocketServerTests](../SpaceBattle.Lib.Tests/Server/WebSocketServerTests.cs) расширяет partial-класс HttpServerTests и использует тот же тестовый хост.
+
+## Диспетчеризация и executor pool (ADR-020)
+
+[GameSlot](../SpaceBattle.Lib/Threading/GameSlot.cs) хранит Empty/Ready/Running и поступления во время исполнения. [GameScheduler](../SpaceBattle.Lib/Threading/GameScheduler.cs) выдаёт и возвращает эксклюзивный квант. [GameExecutorPool](../SpaceBattle.Lib/Threading/GameExecutorPool.cs) содержит фиксированные потоки, mailbox на один квант и события завершения. GameWorker обрабатывает события на диспетчере; GameServerRuntime запускает и присоединяет весь пул.
+
+[GameExecutorTests](../SpaceBattle.Lib.Tests/Threading/GameExecutorTests.cs) проверяет владение, FIFO, scopes, backlog, остановку и фатальный сбой; HTTP/WebSocket тестируются с двумя executor-ами на одном воркере. База — main fa5dccb, без supervisor/recovery и межсерверного переноса из отдельных PR.
