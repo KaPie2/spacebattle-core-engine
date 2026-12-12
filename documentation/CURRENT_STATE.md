@@ -81,3 +81,31 @@
 | `python -B scripts/check_harness.py`; `git diff --check` | Exit 0; 21 Markdown-файл, 5 навыков, 0 ошибок ссылок/структуры |
 
 Границы v1: best-effort без replay/дедупликации, без payload состояния, без авторизации игроков. Отложенный retry, восстановление, перенос и supervision не реализованы этой задачей. М3б ожидает фактического запуска тестов и демо; наличие кода не доказывает готовность поведения.
+
+## Интеграция восстановления и supervisor, 11.12.2026
+
+Ветка feature/server-recovery объединяет базу 68e3a70 с server_integration 334e9dc и подключает ServerRecoveryBootstrap и WorkerSupervisor к запускаемому хосту. Ранее описанные отсутствующие связи снимка/supervisor с HTTP закрыты этой интеграцией; межпроцессный перенос и №52 сюда не входят.
+
+- `dotnet format SpaceBattle.sln --verify-no-changes --no-restore --verbosity quiet`: exit 0.
+- `dotnet build SpaceBattle.sln --configuration Release --no-restore --verbosity quiet`: exit 0, четыре прежних nullable-предупреждения в RotateCommandTests.
+- Целевые HTTP/snapshot/supervisor тесты: 35 passed после исправления повторной регистрации Game.Object.
+- `dotnet test SpaceBattle.sln --configuration Release --no-build --no-restore --collect "XPlat Code Coverage" --results-directory artifacts/recovery-tests --verbosity minimal`: exit 0, 194 passed, 0 failed/skipped.
+- Покрытие отчёта 4f2b9022-4184-4def-90f0-1af117866034: строки 1698/1747 = 97,20%; ветви 706/800 = 88,25%. НФ-02 НЕ закрыто: branch ниже целевого >90%. Проверки не изменяют CI gate.
+- Реальные HTTP-тесты подтверждают сохранение после drain, загрузку JSON, продолжение Move, исполнение pending и запрет запуска с неверной версией. Тест аварии использует настоящий поток и сломанный обработчик: новый поток исполняет остаток, аварийная команда не повторяется, shutdown дожидается завершения.
+- Отдельный ручной запуск Program/CLI в этой задаче не выполнялся. HTTP-тесты используют те же bootstrap/runtime/host и реальный Kestrel.
+- Пределы: нет отката частичного эффекта аварийной команды, замены живого зависшего потока, журнала для восстановления после потери процесса и восстановления WS-соединений. Снимок снимается после штатного drain, не на работающем сервере.
+
+## Завершение сетевого переноса, 12.12.2026
+
+В feature/remote-game-transfer объединены de76e1c и серверная база 91c8055. Реализованы HTTP-транспорт, пауза/drain одной игры, динамическое подключение к воркеру, перенаправление старого адреса, терминальная сверка неопределённой операции и закрытие admission при остановке. Ограничения — ADR-019 и README.
+
+Итоговые проверки:
+
+- `dotnet format SpaceBattle.sln --verify-no-changes --no-restore --verbosity quiet`: exit 0.
+- Release build успешен; четыре прежних nullable-предупреждения RotateCommandTests.
+- `dotnet test SpaceBattle.sln --configuration Release --collect "XPlat Code Coverage" --results-directory artifacts/remote-transfer-complete --verbosity quiet`: exit 0, 203 passed, 0 failed/skipped.
+- RemoteTransferProcessTests запускает два отдельных dotnet-процесса и использует настоящий HTTP. Подтверждены перенос состояния, поздняя пересылка, идемпотентность, конфликт ID, tombstone и изоляция недоступной игры от остальных.
+- `python -B scripts/check_harness.py`: 21 Markdown-файл, 5 навыков, 0 ошибок. `git diff --check`: exit 0.
+- Покрытие отчёта bb05ff49-7367-499f-97f6-7b5ec0557ce1: 1890/2158 строк (87,58%), 788/1019 ветвей (77,33%). Целевые >90% НЕ достигнуты. Не выдавать успешные тесты за зелёный coverage gate; результаты отдельных процессов не представлены здесь как агрегированное покрытие всех процессов.
+
+Первый полный прогон нашёл устаревшее ожидание для null-полей снимка после разрешения пустого списка игр. Тест приведён к fail-fast контракту; финальная версия прошла повторный полный прогон. Интеграция сохраняется локально, без нового push. PR №57 должен получить обновлённое описание зависимости от №58 при публикации.

@@ -9,7 +9,7 @@ public sealed class GameWorker : IWorkerInbox
     private const int IdleWaitMilliseconds = 50;
 
     private readonly BlockingCollection<ICommand> _inbox;
-    private readonly Dictionary<string, ScheduledGame> _games;
+    private readonly ConcurrentDictionary<string, ScheduledGame> _games;
     private readonly Func<ICommand, Exception, ICommand> _exceptionHandler;
     private readonly int _incomingBatchSize;
     private readonly GameScheduler _scheduler = new();
@@ -24,7 +24,7 @@ public sealed class GameWorker : IWorkerInbox
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(incomingBatchSize);
 
         _inbox = inbox ?? throw new ArgumentNullException(nameof(inbox));
-        _games = new Dictionary<string, ScheduledGame>(games, StringComparer.Ordinal);
+        _games = new ConcurrentDictionary<string, ScheduledGame>(games, StringComparer.Ordinal);
         _exceptionHandler = exceptionHandler ?? throw new ArgumentNullException(nameof(exceptionHandler));
         _incomingBatchSize = incomingBatchSize;
 
@@ -46,6 +46,13 @@ public sealed class GameWorker : IWorkerInbox
         }
 
         return _inbox.TryAdd(new DeliverCommand(this, message));
+    }
+
+    // Called only by the owning worker between quanta.
+    public void AddGame(string id, ScheduledGame game)
+    {
+        if (!_games.TryAdd(id, game)) throw new InvalidOperationException("Game already exists.");
+        _scheduler.NotifyReady(game);
     }
 
     public void RunIteration()

@@ -5,10 +5,12 @@ namespace SpaceBattle.Server;
 public sealed class ConfiguredRequestValidator : ICommandRequestValidator
 {
     private readonly CommandRequestValidator _basic = new();
-    private readonly IReadOnlyDictionary<string, long> _generations;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _generations;
 
     public ConfiguredRequestValidator(IEnumerable<GameOptions> games) =>
-        _generations = games.ToDictionary(game => game.Id, game => game.Generation, StringComparer.Ordinal);
+        _generations = new(games.ToDictionary(game => game.Id, game => game.Generation, StringComparer.Ordinal));
+
+    public void AddGame(string id, long generation) => _generations[id] = generation;
 
     public string? Validate(CommandRequestDto request)
     {

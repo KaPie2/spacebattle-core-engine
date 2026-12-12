@@ -126,3 +126,27 @@ JSON использует camelCase. Status: `succeeded` или `failed`; error.
 `ResultChannelRegistry` ограничивает число сессий; `ResultChannel` — всё зарезервированное, буферизованное и отправляемое по каналу. `ResultWebSocketSession` имеет одного sender и одного receiver; отправка и close ограничены тайм-аутом. Настройки: `MaxResultConnections=64`, `ResultCapacity=128`, `ResultSendTimeoutMilliseconds=5000`, все строго положительны.
 
 Разрыв не отменяет принятую работу; результаты старого канала не переносятся на новый. Нет replay, дедупликации или подтверждения получения клиентом. Между HTTP-ответом и WS-результатом нет порядка; между играми нет общего FIFO. При shutdown закрывается приём, runtime завершает принятое, затем каналы дренируются в пределах тайм-аута и закрываются с 1001 либо прерываются. Зависший Execute принудительно не прерывается.
+
+## Runtime recovery в feature/server-recovery
+
+`GameServerOptions.RestoreSnapshotPath` и `SaveSnapshotPath` — необязательные пути. Restore заменяет список Games данными из JSON; WorkerCount/QueueCapacity остаются ограничениями конфигурации. Маршрут имеет вид worker-N (N от 1). Pending commands обязаны иметь актуальное поколение и не содержать живой ResultChannelId. После восстановления они включаются в общий лимит backlog.
+
+GameServerRuntime запускает надзор каждые 20 мс (интервал опроса, не гарантия времени восстановления). Recover вызывается также во время drain. Начатые команды после фатального сбоя не повторяются, неначатые сохраняют порядок внутри игры. Максимум три замены на worker за запуск; отказ восстановления прекращает admission и завершает shutdown ошибкой. RunningWorkerCount и RecoveredWorkerCount используются в проверках жизненного цикла.
+
+Снимок создаётся только после успешного StopAsync/join и содержит завершённое состояние без pending; внешний валидный снимок может содержать pending. Ошибка записи явно передаётся вызывающему. Нового HTTP endpoint управления снимками или аварийного завершения нет.
+
+## Межсерверный HTTP-контракт (ADR-019)
+
+Секция Migration: ServerId, SharedKey (от 32 символов), Peers (ID → HTTPS URL либо loopback HTTP), TimeoutMilliseconds. Без секции миграционные маршруты не включены. Адрес выбирается из Peers, не из тела запроса.
+
+Все служебные маршруты требуют X-Migration-Key:
+
+| Метод и путь | Назначение |
+| --- | --- |
+| POST /internal/transfers/start | GameId/TargetServerId → OperationId/Status/Reason |
+| POST /internal/transfers | GameMigrationPackage → RemoteMigrationAck |
+| POST /internal/transfers/{id}/resolve | Терминальная сверка на цели: Completed либо Rejected; неизвестная операция получает tombstone |
+| POST /internal/transfers/{id}/reconcile | Повторная сверка неопределённого результата на источнике |
+| POST /internal/transfers/commands | Приём пересланного CommandRequestDto; дальнейшая пересылка запрещена |
+
+Миграция использует drain одной игры. Вход во время паузы — 409; состояние после drain не содержит pending. 202 от старого /commands после переноса означает приём на цели. Потерянный ответ — 502/Remote delivery is uncertain, автоматического повтора нет. Старый ResultChannelId отклоняется. Пустая конфигурация/снимок допустимы. Нельзя считать журнал в памяти устойчивым к перезапуску; возврат/цепочки пока запрещены. Детали запуска и ограничения — README.
