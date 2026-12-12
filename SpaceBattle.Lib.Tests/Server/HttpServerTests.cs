@@ -143,8 +143,10 @@ public sealed partial class HttpServerTests
         Assert.Equal("next command", await server.NextLog());
     }
 
-    [Fact]
-    public async Task TwoWorkersCanExecuteDifferentGamesConcurrently()
+    [Theory]
+    [InlineData(2, 1)]
+    [InlineData(1, 2)]
+    public async Task ConfiguredExecutorsCanExecuteDifferentGamesConcurrently(int workers, int executors)
     {
         using var release = new ManualResetEventSlim();
         var bothEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -158,7 +160,9 @@ public sealed partial class HttpServerTests
                 if (!release.Wait(Timeout)) throw new TimeoutException("Both workers did not execute.");
             })
         });
-        await using var server = await RunningServer.Start(Options(2), factory);
+        var options = Options(workers);
+        options.ExecutorsPerWorker = executors;
+        await using var server = await RunningServer.Start(options, factory);
         try
         {
             using var first = await server.Client.PostAsJsonAsync("/commands", Request("game-1", command: "Block"));
@@ -223,7 +227,7 @@ public sealed partial class HttpServerTests
             Func<ICommand, Exception, ICommand> handler = overrideHandler ??
                 ((command, error) => Ioc.Resolve<ICommand>("Exception.Handler", command, error));
             Runtime = new GameServerRuntime(options.WorkerCount, options.QueueCapacity,
-                TimeSpan.FromMilliseconds(options.QuantumMilliseconds), _sessions, _scopes, handler);
+                TimeSpan.FromMilliseconds(options.QuantumMilliseconds), _sessions, _scopes, handler, options.ExecutorsPerWorker);
             Results = new ResultChannelRegistry(options.MaxResultConnections, options.ResultCapacity);
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
             builder.WebHost.UseUrls("http://127.0.0.1:0");

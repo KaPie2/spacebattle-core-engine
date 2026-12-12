@@ -81,3 +81,17 @@
 | `python -B scripts/check_harness.py`; `git diff --check` | Exit 0; 21 Markdown-файл, 5 навыков, 0 ошибок ссылок/структуры |
 
 Границы v1: best-effort без replay/дедупликации, без payload состояния, без авторизации игроков. Отложенный retry, восстановление, перенос и supervision не реализованы этой задачей. М3б ожидает фактического запуска тестов и демо; наличие кода не доказывает готовность поведения.
+
+## Executor pool на базе main, 12.12.2026
+
+feature/game-executor-pool пересоздана от origin/main fa5dccbc72793e737df40847bd0ea8556ff52959 по прямому уточнению пользователя. Изменения незакоммичены. PR №57/58 не включены, код recovery/переноса не переносился. Предыдущие результаты для b61c232 не относятся к этой базе.
+
+- Целевые GameExecutorTests/GameSchedulerTests/HttpServerTests: exit 0, 37 passed; после проверки добавлен сценарий ошибки на возврате последнего кванта, он входит в полный итоговый прогон.
+- `dotnet test SpaceBattle.sln --configuration Release --no-restore --collect "XPlat Code Coverage" --results-directory artifacts/executor-pool-main-final`: exit 0, 191 passed, 0 failed/skipped. HTTP/WebSocket проходят на одном и нескольких executor-ах.
+- Покрытие отчёта 38a67d59-84fb-4d31-bd5e-fbdd1c6503c9: 1282/1321 строк (97,05%), 532/600 ветвей (88,67%). Порог branch >90% НЕ достигнут, НФ-02 не закрыто.
+- `dotnet build SpaceBattle.sln --configuration Release --no-restore`: exit 0. Итоговая инкрементальная сборка без предупреждений; первичная компиляция показала прежние четыре nullable-предупреждения RotateCommandTests.
+- `dotnet format SpaceBattle.sln --verify-no-changes --no-restore`: exit 0.
+- `python -B scripts/check_harness.py` и `git diff --check`: exit 0.
+- `git rev-list --count origin/main..HEAD`: 0. Отслеживание origin/main у feature-ветки снято; коммит, push и merge не выполнялись.
+
+На этой базе нет supervisor. Фатальный сбой прекращает выдачу квантов и приём; остановка join-ит всех старых исполнителей и явно сообщает ошибку, а не успешное выполнение остатка. Автоматическое восстановление не обещается. После отдельного слияния №58 потребуется совместить supervisor с отзывом всех executor-ов; межсерверный capture из №57 должен дождаться возврата кванта. Связанные изменения старой базы сохранены в локальном резерве.

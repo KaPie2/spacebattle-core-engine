@@ -12,11 +12,14 @@ namespace SpaceBattle.Lib.Tests.Server;
 public sealed partial class HttpServerTests
 {
     [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    public async Task WebSocketResults_CorrelateMovesAndKeepGamesIsolated(int workers)
+    [InlineData(1, 1)]
+    [InlineData(2, 1)]
+    [InlineData(1, 2)]
+    public async Task WebSocketResults_CorrelateMovesAndKeepGamesIsolated(int workers, int executors)
     {
-        await using var server = await RunningServer.Start(Options(workers));
+        var options = Options(workers);
+        options.ExecutorsPerWorker = executors;
+        await using var server = await RunningServer.Start(options);
         var (socket, channel) = await ConnectResults(server);
         using (socket)
         {

@@ -3,6 +3,7 @@ namespace SpaceBattle.Server;
 public sealed class GameServerOptions
 {
     public int WorkerCount { get; set; } = 2;
+    public int ExecutorsPerWorker { get; set; } = 1;
     public int QueueCapacity { get; set; } = 128;
     public int QuantumMilliseconds { get; set; } = 10;
     public int MaxResultConnections { get; set; } = 64;
@@ -12,8 +13,8 @@ public sealed class GameServerOptions
 
     public void Validate()
     {
-        if (WorkerCount <= 0 || QueueCapacity <= 0 || QuantumMilliseconds <= 0)
-            throw new ArgumentException("WorkerCount, QueueCapacity and QuantumMilliseconds must be positive.");
+        if (WorkerCount <= 0 || ExecutorsPerWorker <= 0 || QueueCapacity <= 0 || QuantumMilliseconds <= 0)
+            throw new ArgumentException("WorkerCount, ExecutorsPerWorker, QueueCapacity and QuantumMilliseconds must be positive.");
         if (MaxResultConnections <= 0 || ResultCapacity <= 0 || ResultSendTimeoutMilliseconds <= 0)
             throw new ArgumentException("Result connection, capacity and timeout limits must be positive.");
         if (Games is null || Games.Count == 0 || Games.Any(game => game is null ||
