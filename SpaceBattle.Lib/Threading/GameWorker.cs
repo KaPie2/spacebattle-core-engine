@@ -67,11 +67,14 @@ public sealed class GameWorker : IWorkerInbox
 
         bool dispatched = false;
         if (_executors is null) dispatched = _scheduler.TryRunNext();
-        else while (_executors.HasAvailable && _scheduler.TryLease(out var slot))
+        else
+        {
+            while (_executors.HasAvailable && _scheduler.TryLease(out var slot))
             {
                 _executors.Dispatch(slot);
                 dispatched = true;
             }
+        }
         if (!dispatched && _inbox.TryTake(out var nextCommand, _executors is null ? IdleWaitMilliseconds : 1))
         {
             CommandExecution.Execute(nextCommand, _exceptionHandler);
