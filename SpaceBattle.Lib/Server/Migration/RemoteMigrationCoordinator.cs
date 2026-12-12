@@ -152,6 +152,17 @@ public sealed class RemoteMigrationTargetReceiver
                 : RemoteOperationLookupStatus.NotFound;
         }
     }
+
+    // Resolve a lost request with a terminal tombstone, excluding delayed activation.
+    public RemoteOperationLookupStatus RejectIfUnknown(string operationId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(operationId);
+        lock (_gate)
+        {
+            if (!_operations.ContainsKey(operationId)) _operations[operationId] = RemoteOperationLookupStatus.Rejected;
+            return _operations[operationId];
+        }
+    }
 }
 
 /// <summary>Координатор межсерверного переноса без сетевых блокировок (timeout -> Indeterminate).</summary>
@@ -197,6 +208,7 @@ public sealed class RemoteGameMigrationCoordinator
         try
         {
             var ack = await _transport.SendMigrationAsync(package, opCts.Token).ConfigureAwait(false);
+            if (ack.OperationId != operationId) throw new IOException("Acknowledgement refers to another operation.");
             if (ack.Status is RemoteAckStatus.Accepted or RemoteAckStatus.AlreadyAccepted)
             {
                 return CompleteMigration(record);

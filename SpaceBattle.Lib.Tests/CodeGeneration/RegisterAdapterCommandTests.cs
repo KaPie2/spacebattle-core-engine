@@ -1,20 +1,20 @@
 using System;
 using System.Collections.Generic;
 using App;
-using App.Scopes;
 using Xunit;
 using SpaceBattle.Lib;
 
 namespace SpaceBattle.Lib.Tests;
 
-public class RegisterAdapterCommandTests
+[Collection(IoCTestCollection.Name)]
+public class RegisterAdapterCommandTests : IDisposable
 {
+    private readonly IoCTestScope _scope;
+
     public RegisterAdapterCommandTests()
     {
         // инициализация скоупов и установка тестового контекста
-        new InitCommand().Execute();
-        var testScope = Ioc.Resolve<object>("IoC.Scope.Create");
-        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", testScope).Execute();
+        _scope = IoCTestScope.Enter();
     }
 
     [Fact]
@@ -136,6 +136,8 @@ public class RegisterAdapterCommandTests
     {
         public void Execute() => state["Position"] = position;
     }
+
+    public void Dispose() => _scope.Dispose();
 }
 
 public interface IInheritedCalculatedMovingObject : ICalculatedMovingObject { }

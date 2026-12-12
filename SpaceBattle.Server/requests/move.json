@@ -1,0 +1,7 @@
+{
+  "gameId": "game-1",
+  "command": "Move",
+  "arguments": { "objectId": "ship-1" },
+  "generation": 0,
+  "commandId": "move-1"
+}

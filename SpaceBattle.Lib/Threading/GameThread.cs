@@ -13,17 +13,20 @@ namespace SpaceBattle.Lib
         private readonly object? _initialScope;
         private volatile bool _stopRequested = false;
         private Action _strategy;
+        private readonly Action<Exception>? _onFatalError;
 
         public BlockingCollection<ICommand> Queue => _queue;
 
         public GameThread(
             BlockingCollection<ICommand> queue,
             Func<ICommand, Exception, ICommand> exceptionHandler,
-            object? initialScope = null)
+            object? initialScope = null,
+            Action<Exception>? onFatalError = null)
         {
             _queue = queue ?? throw new ArgumentNullException(nameof(queue));
             _exceptionHandler = exceptionHandler ?? throw new ArgumentNullException(nameof(exceptionHandler));
             _initialScope = initialScope;
+            _onFatalError = onFatalError;
             _strategy = DefaultExecutionLoop;
             _thread = new Thread(Run);
         }
@@ -52,6 +55,12 @@ namespace SpaceBattle.Lib
 
         // основной цикл обработки команд
         private void Run()
+        {
+            try { RunCore(); }
+            catch (Exception error) when (_onFatalError is not null) { _onFatalError(error); }
+        }
+
+        private void RunCore()
         {
             if (_initialScope != null)
             {

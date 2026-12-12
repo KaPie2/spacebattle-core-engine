@@ -1,16 +1,16 @@
 using System.Collections.Concurrent;
 using App;
-using App.Scopes;
 
 namespace SpaceBattle.Lib.Tests;
 
-public class GameThreadIntegrationTests
+[Collection(IoCTestCollection.Name)]
+public class GameThreadIntegrationTests : IDisposable
 {
+    private readonly IoCTestScope _scope;
+
     public GameThreadIntegrationTests()
     {
-        new InitCommand().Execute();
-        var testScope = Ioc.Resolve<object>("IoC.Scope.Create");
-        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", testScope).Execute();
+        _scope = IoCTestScope.Enter();
     }
 
     [Fact]
@@ -86,4 +86,6 @@ public class GameThreadIntegrationTests
         var pos = (NVector)gameObject["Position"];
         Assert.Equal(new NVector(12, 15), pos);
     }
+
+    public void Dispose() => _scope.Dispose();
 }

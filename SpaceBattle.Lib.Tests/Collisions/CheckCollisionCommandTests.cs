@@ -1,10 +1,10 @@
 using App;
-using App.Scopes;
 using Moq;
 using SpaceBattle.Lib;
 
 namespace SpaceBattle.Lib.Tests;
 
+[Collection(IoCTestCollection.Name)]
 public class CheckCollisionCommandTests
 {
     [Fact]
@@ -22,9 +22,7 @@ public class CheckCollisionCommandTests
     [Fact]
     public void Execute_NoCollision_DoesNotResolveOrExecuteHandler()
     {
-        new InitCommand().Execute();
-        var scope = Ioc.Resolve<object>("IoC.Scope.Create");
-        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", scope).Execute();
+        using var scope = IoCTestScope.Enter();
 
         var obj = new Mock<IMovingObject>().Object;
         var candidate = new Mock<IMovingObject>().Object;
@@ -53,9 +51,7 @@ public class CheckCollisionCommandTests
     [Fact]
     public void Execute_CollisionDetected_ResolvesAndExecutesIoCCollisionHandler()
     {
-        new InitCommand().Execute();
-        var scope = Ioc.Resolve<object>("IoC.Scope.Create");
-        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", scope).Execute();
+        using var scope = IoCTestScope.Enter();
 
         var obj = new Mock<IMovingObject>().Object;
         var candidate = new Mock<IMovingObject>().Object;
