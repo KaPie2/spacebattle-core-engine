@@ -81,3 +81,28 @@
 | `python -B scripts/check_harness.py`; `git diff --check` | Exit 0; 21 Markdown-файл, 5 навыков, 0 ошибок ссылок/структуры |
 
 Границы v1: best-effort без replay/дедупликации, без payload состояния, без авторизации игроков. Отложенный retry, восстановление, перенос и supervision не реализованы этой задачей. М3б ожидает фактического запуска тестов и демо; наличие кода не доказывает готовность поведения.
+
+## Интеграция восстановления и supervisor, 11.12.2026
+
+Ветка feature/server-recovery объединяет базу 68e3a70 с server_integration 334e9dc и подключает ServerRecoveryBootstrap и WorkerSupervisor к запускаемому хосту. Ранее описанные отсутствующие связи снимка/supervisor с HTTP закрыты этой интеграцией; межпроцессный перенос и №52 сюда не входят.
+
+- `dotnet format SpaceBattle.sln --verify-no-changes --no-restore --verbosity quiet`: exit 0.
+- `dotnet build SpaceBattle.sln --configuration Release --no-restore --verbosity quiet`: exit 0, четыре прежних nullable-предупреждения в RotateCommandTests.
+- Целевые HTTP/snapshot/supervisor тесты: 35 passed после исправления повторной регистрации Game.Object.
+- `dotnet test SpaceBattle.sln --configuration Release --no-build --no-restore --collect "XPlat Code Coverage" --results-directory artifacts/recovery-tests --verbosity minimal`: exit 0, 194 passed, 0 failed/skipped.
+- Покрытие отчёта 4f2b9022-4184-4def-90f0-1af117866034: строки 1698/1747 = 97,20%; ветви 706/800 = 88,25%. НФ-02 НЕ закрыто: branch ниже целевого >90%. Проверки не изменяют CI gate.
+- Реальные HTTP-тесты подтверждают сохранение после drain, загрузку JSON, продолжение Move, исполнение pending и запрет запуска с неверной версией. Тест аварии использует настоящий поток и сломанный обработчик: новый поток исполняет остаток, аварийная команда не повторяется, shutdown дожидается завершения.
+- Отдельный ручной запуск Program/CLI в этой задаче не выполнялся. HTTP-тесты используют те же bootstrap/runtime/host и реальный Kestrel.
+- Пределы: нет отката частичного эффекта аварийной команды, замены живого зависшего потока, журнала для восстановления после потери процесса и восстановления WS-соединений. Снимок снимается после штатного drain, не на работающем сервере.
+
+## Исправления ревью recovery, 12.12.2026
+
+База: feature/server-recovery, 91c8055; изменения пока не закоммичены.
+
+- Supervisor сохраняет извлечённый остаток при отказе фабрики/Start и публикует замену после успешного старта. Runtime синхронизирует список воркеров только после такого старта.
+- RecoveryFailure закрывает admission и уведомляет хост: остановка, аварийное прерывание WS, освобождение резервов. При ошибке StopAsync очистка транспорта ограничена тайм-аутом, ошибка сохраняется, снимок не записывается.
+- Добавлены регрессии ошибки фабрики/запуска замены и исчерпания трёх замен с ожидающим WS-результатом, в том числе во время shutdown. Проверяется сохранность предыдущего файла снимка. Тестовый teardown освобождает приложение и при ошибке runtime.
+- `dotnet format SpaceBattle.sln --verify-no-changes --no-restore --verbosity minimal`: exit 0.
+- `dotnet build SpaceBattle.sln --configuration Release --no-restore -m:1 -p:UseSharedCompilation=false --verbosity quiet`: exit 0; 10 предупреждений (CS9057 и прежние nullable в RotateCommandTests), 0 ошибок; новые тесты компилируются.
+- C#-тесты, demo и покрытие НЕ запускались по прямому указанию пользователя. Предыдущие 194 passed и проценты покрытия не являются результатом этих изменений.
+- `python -B scripts/check_harness.py` и `git diff --check`: exit 0, 21 Markdown-документ, 5 навыков, 0 ошибок; итоговый diff просмотрен.

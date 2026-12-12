@@ -1,6 +1,8 @@
 # Карта проекта и зависимостей
 
-База: `43b553e`, ветка `feature_ioc`, плюс незакоммиченная реализация М2б/М3б от 11.12.2026. Состояние/разрывы — [CURRENT_STATE.md](CURRENT_STATE.md), точные ключи — [CONTRACTS.md](CONTRACTS.md). Все пути ниже относительны этому документу. Каталог не равен namespace: почти всё ядро использует `SpaceBattle.Lib`, серверные DTO/фабрика — `SpaceBattle.Lib.Server`.
+Аварийный путь recovery: `GameServerRuntime.RecoveryFailure` → наблюдатель `ServerApplication` → `ResultChannelRegistry.AbortAll` и остановка хоста. При ошибке runtime `AbortAsync` завершает очистку с тайм-аутом; `afterStop`/сохранение не вызываются. Supervisor удерживает извлечённый остаток до успешного запуска замены. Регрессии — `ServerRecoveryHttpTests` и `WorkerSupervisorTests` (правки 12.12.2026 пока не запускались).
+
+Ветка `feature/server-recovery`: объединение `68e3a70` и `334e9dc` с интеграцией восстановления и надзора от 11.12.2026. Состояние/разрывы — [CURRENT_STATE.md](CURRENT_STATE.md), точные ключи — [CONTRACTS.md](CONTRACTS.md). Все пути ниже относительны этому документу. Каталог не равен namespace: почти всё ядро использует `SpaceBattle.Lib`, серверные DTO/фабрика — `SpaceBattle.Lib.Server`.
 
 ## Маршруты чтения по задаче
 
@@ -113,3 +115,9 @@ flowchart LR
 - Проверка сети, scopes, перегрузки и завершения: [HttpServerTests](../SpaceBattle.Lib.Tests/Server/HttpServerTests.cs).
 
 - Результаты: [ResultChannelRegistry](../SpaceBattle.Server/Results/ResultChannelRegistry.cs) владеет каналами, [ResultChannel](../SpaceBattle.Server/Results/ResultChannel.cs) — резервами/буфером, [ResultWebSocketSession](../SpaceBattle.Server/Results/ResultWebSocketSession.cs) — sender/receiver и их завершением. [WebSocketServerTests](../SpaceBattle.Lib.Tests/Server/WebSocketServerTests.cs) расширяет partial-класс HttpServerTests и использует тот же тестовый хост.
+
+## Интеграция восстановления и надзора
+
+В feature/server-recovery добавлен [ServerRecoveryBootstrap](../SpaceBattle.Server/Composition/ServerRecoveryBootstrap.cs): конфигурация → проверка JSON → RestoredServerBuilder → игровые скоупы и очереди → GameServerRuntime. Program и ServerApplication подключают его до запуска и после завершения потоков.
+
+[GameServerRuntime](../SpaceBattle.Lib/Server/Runtime/GameServerRuntime.cs) использует [WorkerSupervisor](../SpaceBattle.Lib/Threading/WorkerSupervisor.cs) и WorkerHost, сохраняя GameWorker/GameScheduler/ScheduledGame. Восстановление состояния и тест реального HTTP-пути — [ServerRecoveryHttpTests](../SpaceBattle.Lib.Tests/Server/ServerRecoveryHttpTests.cs). Верхние описания отсутствия этих компонентов относятся к прежней базе; текущие пределы — CONTRACTS и CURRENT_STATE.

@@ -3,6 +3,8 @@ namespace SpaceBattle.Server;
 public sealed class GameServerOptions
 {
     public int WorkerCount { get; set; } = 2;
+    public string? RestoreSnapshotPath { get; set; }
+    public string? SaveSnapshotPath { get; set; }
     public int QueueCapacity { get; set; } = 128;
     public int QuantumMilliseconds { get; set; } = 10;
     public int MaxResultConnections { get; set; } = 64;

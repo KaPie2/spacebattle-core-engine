@@ -12,6 +12,7 @@ public sealed class ConfiguredGameFactory
     private readonly IGameScopeFactory _scopes;
     private readonly Action<string> _log;
     private readonly Dictionary<string, HashSet<string>> _objectIds = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, IReadOnlyDictionary<string, IDictionary<string, object>>> _objects = new(StringComparer.Ordinal);
 
     public ConfiguredGameFactory(IGameScopeFactory scopes, Action<string> log)
     {
@@ -27,8 +28,16 @@ public sealed class ConfiguredGameFactory
                 ["Position"] = new NVector(item.Position),
                 ["Velocity"] = new NVector(item.Velocity)
             }, StringComparer.Ordinal);
-        _objectIds.Add(options.Id, objects.Keys.ToHashSet(StringComparer.Ordinal));
         var scope = _scopes.Create();
+        Attach(options.Id, scope, objects);
+        return new GameSession(options.Id, scope);
+    }
+
+    public void Attach(string gameId, object scope, IReadOnlyDictionary<string, IDictionary<string, object>> objects,
+        bool registerObjectLookup = true)
+    {
+        _objectIds.Add(gameId, objects.Keys.ToHashSet(StringComparer.Ordinal));
+        _objects.Add(gameId, objects);
         _scopes.Execute(scope, new CallbackCommand(() =>
         {
             new RegisterAdapterCommand<IMovingObject>().Execute();
@@ -40,10 +49,33 @@ public sealed class ConfiguredGameFactory
             Ioc.Resolve<App.ICommand>("IoC.Register", "IMovingObject.Position.Set",
                 (Func<object[], object>)(args => new CallbackCommand(() =>
                     ((IDictionary<string, object>)args[0])["Position"] = (NVector)args[1]))).Execute();
-            Ioc.Resolve<App.ICommand>("IoC.Register", "Game.Object",
-                (Func<object[], object>)(args => objects[(string)args[0]])).Execute();
+            if (registerObjectLookup)
+                Ioc.Resolve<App.ICommand>("IoC.Register", "Game.Object",
+                    (Func<object[], object>)(args => objects[(string)args[0]])).Execute();
         }));
-        return new GameSession(options.Id, scope);
+    }
+
+    // Called only after runtime.StopAsync has joined every worker.
+    public ServerSnapshotDto CaptureStopped(IReadOnlyList<GameOptions> games, int workerCount,
+        IReadOnlyDictionary<string, string>? routes = null, long generation = 0)
+    {
+        var builder = new ServerSnapshotDocumentBuilder();
+        builder.BeginServer(ServerSnapshotReader.SupportedFormatVersion, generation);
+        for (int index = 0; index < games.Count; index++)
+        {
+            var game = games[index];
+            builder.BeginGame(game.Id, game.Generation, routes?[game.Id] ?? $"worker-{index % workerCount + 1}");
+            foreach (var (id, values) in _objects[game.Id])
+            {
+                var position = (NVector)values["Position"];
+                var velocity = (NVector)values["Velocity"];
+                builder.AddObject(id, Enumerable.Range(0, position.Size).Select(i => position[i]).ToArray(),
+                    Enumerable.Range(0, velocity.Size).Select(i => velocity[i]).ToArray());
+            }
+            builder.EndGame();
+        }
+        builder.EndServer();
+        return builder.Build();
     }
 
     public IGameCommandFactory CreateCommandFactory() => new RegisteredGameCommandFactory(
