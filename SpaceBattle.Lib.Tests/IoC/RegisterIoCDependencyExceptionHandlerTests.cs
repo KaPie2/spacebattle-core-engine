@@ -1,14 +1,16 @@
 using System;
 using App;
-using App.Scopes;
 using Moq;
 using SpaceBattle.Lib;
 using Xunit;
 
 namespace SpaceBattle.Lib.Tests;
 
+[Collection(IoCTestCollection.Name)]
 public class RegisterIoCDependencyExceptionHandlerTests : IDisposable
 {
+    private readonly IoCTestScope _scope;
+
     private sealed class TestGameCommand : ICommand
     {
         public void Execute() { }
@@ -16,16 +18,10 @@ public class RegisterIoCDependencyExceptionHandlerTests : IDisposable
 
     public RegisterIoCDependencyExceptionHandlerTests()
     {
-        new InitCommand().Execute();
-
-        var testScope = Ioc.Resolve<object>("IoC.Scope.Create");
-        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", testScope).Execute();
+        _scope = IoCTestScope.Enter();
     }
 
-    public void Dispose()
-    {
-        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Clear").Execute();
-    }
+    public void Dispose() => _scope.Dispose();
 
     [Fact]
     public void RegisterExceptionRouteCommand_NullArguments_ThrowsArgumentNullException()

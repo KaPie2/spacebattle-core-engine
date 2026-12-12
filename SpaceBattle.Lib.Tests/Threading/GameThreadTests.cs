@@ -3,21 +3,21 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 using App;
-using App.Scopes;
 using Moq;
 using Xunit;
 using SpaceBattle.Lib;
 
 namespace SpaceBattle.Lib.Tests;
 
-public class GameThreadTests
+[Collection(IoCTestCollection.Name)]
+public class GameThreadTests : IDisposable
 {
+    private readonly IoCTestScope _scope;
+
     public GameThreadTests()
     {
         // инициализация скоупов и установка тестового контекста
-        new InitCommand().Execute();
-        var testScope = Ioc.Resolve<object>("IoC.Scope.Create");
-        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", testScope).Execute();
+        _scope = IoCTestScope.Enter();
     }
 
     [Fact]
@@ -181,6 +181,8 @@ public class GameThreadTests
         // assert (проверка валидации на null)
         Assert.Throws<ArgumentNullException>(() => receiver.Receive(null!));
     }
+
+    public void Dispose() => _scope.Dispose();
 }
 
 // вспомогательная команда для выполнения переданного делегата

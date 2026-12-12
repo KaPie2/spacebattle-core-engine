@@ -1,28 +1,24 @@
 using System;
 using App;
-using App.Scopes;
 using Moq;
 using SpaceBattle.Lib;
 using Xunit;
 
 namespace SpaceBattle.Lib.Tests;
 
+[Collection(IoCTestCollection.Name)]
 public class RepeatOnceCommandTests : IDisposable
 {
+    private readonly IoCTestScope _scope;
+
     public RepeatOnceCommandTests()
     {
-        new InitCommand().Execute();
-
-        var testScope = Ioc.Resolve<object>("IoC.Scope.Create");
-        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", testScope).Execute();
+        _scope = IoCTestScope.Enter();
 
         new RegisterIoCDependencyExceptionHandler().Execute();
     }
 
-    public void Dispose()
-    {
-        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Clear").Execute();
-    }
+    public void Dispose() => _scope.Dispose();
 
     [Fact]
     public void RepeatedCommand_NullInnerCommand_ThrowsArgumentNullException()
