@@ -3,7 +3,7 @@ using System.Collections.Concurrent;
 namespace SpaceBattle.Lib.Server;
 
 /// <summary>Owns worker lifetimes and adapts the submission registry to GameCommandRouter.</summary>
-public sealed class GameServerRuntime : IGameReceiverRegistry, IAsyncDisposable
+public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTransfers, IAsyncDisposable
 {
     private readonly object _lifecycle = new();
     private readonly GameCommandRouter _router = new();
@@ -15,8 +15,11 @@ public sealed class GameServerRuntime : IGameReceiverRegistry, IAsyncDisposable
 
     public GameServerRuntime(int workerCount, int capacity, TimeSpan quantum,
         IReadOnlyList<GameSession> games, IGameScopeFactory scopes,
-        Func<ICommand, Exception, ICommand> exceptionHandler, int executorsPerWorker = 1)
+        Func<ICommand, Exception, ICommand> exceptionHandler, int executorsPerWorker = 1,
+        int lateCommandCapacity = DefaultLateCommandCapacity)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(lateCommandCapacity);
+        _lateCommandCapacity = lateCommandCapacity;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(executorsPerWorker);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(workerCount);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
@@ -35,11 +38,14 @@ public sealed class GameServerRuntime : IGameReceiverRegistry, IAsyncDisposable
             var scheduled = assigned.ToDictionary(game => game.Id, game => new ScheduledGame(
                 quantum, TimeProvider.System,
                 command => new ScopedGameCommand(scopes, game.Scope, command), exceptionHandler));
-            var host = new WorkerHost(capacity, scheduled, scopes.Create(), exceptionHandler, executorsPerWorker);
+            var host = new WorkerHost($"worker-{index + 1}", capacity, games.Count, scheduled,
+                scopes.Create(), exceptionHandler, executorsPerWorker, FailTransfers);
             _workers[index] = host;
             foreach (var game in assigned)
             {
-                _router.SetRoute(game.Id, host);
+                var proxy = new GameProxy(this, game.Id, scheduled[game.Id], host, exceptionHandler);
+                _routes.Add(game.Id, proxy);
+                _router.SetRoute(game.Id, proxy);
                 _receivers.Add(game.Id, new RoutedReceiver(this, game.Id));
             }
         }
@@ -91,11 +97,13 @@ public sealed class GameServerRuntime : IGameReceiverRegistry, IAsyncDisposable
         }
     }
 
-    private Task StopWorkersAsync()
+    private async Task StopWorkersAsync()
     {
+        // Admission is closed under _lifecycle. A target with no work must not exit mid-transfer.
+        await Task.WhenAll(_transfers.Values.Select(t => t.Task)).ConfigureAwait(false);
         foreach (var worker in _workers) worker.RequestStop();
         // Join only after closing admission. Never hold a lock required by game commands.
-        return Task.Run(() =>
+        await Task.Run(() =>
         {
             foreach (var worker in _workers) worker.JoinAndDispose();
             var failures = _workers.Select(worker => worker.Failure).OfType<Exception>().ToArray();
@@ -110,7 +118,7 @@ public sealed class GameServerRuntime : IGameReceiverRegistry, IAsyncDisposable
         public void Receive(ICommand command) => server.Receive(gameId, command);
     }
 
-    private sealed class WorkerHost : IWorkerInbox
+    private sealed class WorkerHost
     {
         private readonly BlockingCollection<ICommand> _inbox;
         private readonly GameWorker _worker;
@@ -118,19 +126,27 @@ public sealed class GameServerRuntime : IGameReceiverRegistry, IAsyncDisposable
         private readonly GameExecutorPool _executors;
         private volatile Exception? _failure;
         public Exception? Failure => _failure;
-        private readonly int _capacity;
-        private readonly Func<ICommand, Exception, ICommand> _exceptionHandler;
+        private readonly Action _onFailure;
+        public string Id { get; }
+        public int Capacity { get; }
+        public int ExecutorCount { get; }
+        public int BusyExecutors => _executors.Busy;
+        public GameWorker Dispatcher => _worker;
+        public int Pending => Volatile.Read(ref _pending);
         private int _pending;
         private volatile bool _stopping;
         private volatile bool _running;
         private bool _started;
 
-        public WorkerHost(int capacity, IReadOnlyDictionary<string, ScheduledGame> games,
-            object initialScope, Func<ICommand, Exception, ICommand> exceptionHandler, int executorCount)
+        public WorkerHost(string id, int capacity, int gameCount, IReadOnlyDictionary<string, ScheduledGame> games,
+            object initialScope, Func<ICommand, Exception, ICommand> exceptionHandler, int executorCount, Action onFailure)
         {
-            _capacity = capacity;
-            _exceptionHandler = exceptionHandler;
-            _inbox = new BlockingCollection<ICommand>(capacity);
+            Id = id;
+            Capacity = capacity;
+            ExecutorCount = executorCount;
+            _onFailure = onFailure;
+            // At most one outstanding control message per game. Commands still share the original quota.
+            _inbox = new BlockingCollection<ICommand>((int)Math.Min(int.MaxValue, (long)capacity + gameCount));
             _executors = new GameExecutorPool(executorCount);
             _worker = new GameWorker(_inbox, games, exceptionHandler, executors: _executors);
             _thread = new GameThread(_inbox, exceptionHandler, initialScope);
@@ -146,27 +162,8 @@ public sealed class GameServerRuntime : IGameReceiverRegistry, IAsyncDisposable
             catch { _executors.StopAndJoin(); _running = false; throw; }
         }
 
-        public bool TryEnqueue(GameCommandMessage message)
-        {
-            // Admission is serialized by the runtime. Count ALL accepted commands,
-            // including those already delivered from inbox to a game's private queue.
-            if (_failure is not null || _stopping || Volatile.Read(ref _pending) >= _capacity) return false;
-            Interlocked.Increment(ref _pending);
-            bool accepted = false;
-            try
-            {
-                accepted = _worker.TryEnqueue(message with
-                {
-                    Command = new PendingCommand(message.Command, _exceptionHandler,
-                        () => Interlocked.Decrement(ref _pending))
-                });
-                return accepted;
-            }
-            finally
-            {
-                if (!accepted) Interlocked.Decrement(ref _pending);
-            }
-        }
+        // All quota changes are serialized by the runtime's admission lock.
+        public void Charge(int delta) => Volatile.Write(ref _pending, _pending + delta);
 
         private void Iterate()
         {
@@ -174,6 +171,7 @@ public sealed class GameServerRuntime : IGameReceiverRegistry, IAsyncDisposable
             catch (Exception error)
             {
                 _failure = error;
+                _onFailure();
                 _thread.StopImmediately();
                 return;
             }
