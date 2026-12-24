@@ -42,6 +42,8 @@ public sealed class WorkerBalancingTests
         var strategy = new SpareExecutorStrategy();
         Assert.Null(strategy.Select([Busy()]));
         Assert.Null(strategy.Select([Busy(), Busy("B")]));
+        Assert.Null(strategy.Select([Busy() with { Phase = LifecyclePhase.Stopping }, Free()]));
+        Assert.Null(strategy.Select([Busy(), Free() with { Phase = LifecyclePhase.Faulted }]));
         Assert.Null(strategy.Select([Busy() with { Executors = 2 }, Free()]));
         Assert.Null(strategy.Select([Busy(), Free() with { Capacity = 1 }]));
         Assert.Null(strategy.Select([Busy(), Free() with { Pending = 1, Games = [new("queued", 1, false)] }]));

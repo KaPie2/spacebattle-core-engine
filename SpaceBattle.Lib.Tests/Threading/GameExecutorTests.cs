@@ -237,6 +237,8 @@ public sealed class GameExecutorTests
             release.Set();
             await Assert.ThrowsAsync<AggregateException>(() => stopping.WaitAsync(Timeout));
             Assert.Equal(0, runtime.RunningWorkerCount);
+            Assert.Equal(LifecyclePhase.Faulted, runtime.Phase);
+            Assert.Equal(LifecyclePhase.Faulted, Assert.Single(runtime.Workers()).Phase);
         }
         finally
         {

@@ -175,9 +175,12 @@ public sealed partial class HttpServerTests
             var workers = await server.Client.GetFromJsonAsync<WorkerStatus[]>("/internal/workers");
             Assert.Empty(workers![0].Games);
             Assert.Equal(2, workers[1].Games.Count);
+            Assert.All(workers, worker => Assert.Equal(LifecyclePhase.Running, worker.Phase));
             await Move("after");
             await CloseResults(socket);
             await server.Runtime.StopAsync().WaitAsync(Timeout);
+            var stopped = await server.Client.GetFromJsonAsync<WorkerStatus[]>("/internal/workers");
+            Assert.All(stopped!, worker => Assert.Equal(LifecyclePhase.Stopped, worker.Phase));
             Assert.Equal(new NVector(2, 4), server.ReadPosition("game-1"));
             Assert.Equal(new NVector(10, 10), server.ReadPosition("game-2"));
         }

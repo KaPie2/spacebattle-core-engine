@@ -10,12 +10,12 @@ public sealed class SpareExecutorStrategy : IWorkerBalanceStrategy
 {
     public WorkerMove? Select(IReadOnlyList<WorkerStatus> workers)
     {
-        var targets = workers.Where(w => w.BusyExecutors < w.Executors &&
+        var targets = workers.Where(w => w.Phase == LifecyclePhase.Running && w.BusyExecutors < w.Executors &&
                 w.Games.Count(g => g.Pending > 0) < w.Executors)
             .OrderBy(w => w.Pending).ThenBy(w => w.WorkerId, StringComparer.Ordinal).ToArray();
         if (targets.Length == 0) return null;
 
-        var sources = workers.Where(w => w.BusyExecutors == w.Executors)
+        var sources = workers.Where(w => w.Phase == LifecyclePhase.Running && w.BusyExecutors == w.Executors)
             .OrderByDescending(w => w.Pending).ThenBy(w => w.WorkerId, StringComparer.Ordinal);
         foreach (var source in sources)
         {

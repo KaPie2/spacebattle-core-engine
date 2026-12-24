@@ -123,3 +123,9 @@ feature/game-executor-pool пересоздана от origin/main fa5dccbc72793
 - Целевой фильтр предыдущего прогона — 67 успешно. Проверка формата и сборка Release без restore завершились с exit 0.
 - `dotnet test SpaceBattle.sln -c Release --no-build --no-restore --collect "XPlat Code Coverage" --results-directory artifacts/game-lifecycle-review` — exit 0, 255 успешно без пропусков. Отчёт 98e4942d-57bf-4871-8341-2d5f14cac3e0, покрыто 1692/1736 строк и 719/791 ветвей. Оба показателя строго выше 90%.
 - В отдельном процессе на localhost получен Transferred. GET /internal/workers подтвердил смену владельца game-1 с worker-1 на worker-2. Журнал двух Move показал позиции [1,2] и [2,4]. Сервер остановлен через Ctrl+C. Длительный нагрузочный прогон не проводился.
+
+## П1. Фазы воркера и сервера, 24.12.2026
+
+Локальная ветка feature/game-lifecycle поверх 5432605. После исправления форматирования 68 целевых тестов прошли, проверка формата и сборка Release без restore завершились с exit 0.
+
+`dotnet test SpaceBattle.sln -c Release --no-build --no-restore --collect "XPlat Code Coverage" --results-directory artifacts/worker-state` — exit 0, 260 успешно без пропусков. Отчёт 6b37d1b0-c827-48f6-99d0-66fe1bb656c0, покрыто 1743/1791 строк и 723/795 ветвей. Проверены остановка до запуска, параллельные вызовы StopAsync, отказ повторного запуска после сбоя, фатальная ошибка при живом исполнителе и при передаче игры. Замена воркера и снимок v2 в этом прогоне не участвовали.

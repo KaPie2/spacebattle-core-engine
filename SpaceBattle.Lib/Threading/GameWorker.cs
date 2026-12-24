@@ -58,9 +58,8 @@ public sealed class GameWorker : IWorkerInbox
     {
         if (_executors is not null)
         {
-            while (_executors.TryComplete(out var completion))
+            while (TryTakeCompletion(out var completion))
             {
-                lock (_leaseGate) _leased.Remove(completion.Slot.Game);
                 _scheduler.Complete(completion.Slot, completion.Error is null);
                 if (completion.Error is not null) throw new InvalidOperationException("Game executor failed.", completion.Error);
             }
@@ -84,6 +83,14 @@ public sealed class GameWorker : IWorkerInbox
         {
             Process(nextCommand);
         }
+    }
+
+    // Called by the dispatcher or, after it has joined, by the shutdown path.
+    internal bool TryTakeCompletion(out GameExecutorPool.Completion completion)
+    {
+        if (!_executors!.TryComplete(out completion)) return false;
+        lock (_leaseGate) _leased.Remove(completion.Slot.Game);
+        return true;
     }
 
     private bool TryLease(out GameSlot slot)

@@ -111,7 +111,7 @@ flowchart LR
 
 - Вход и запуск: [Program](../SpaceBattle.Server/Program.cs), [CommandEndpoint](../SpaceBattle.Server/Http/CommandEndpoint.cs), [инструкция запуска](../README.md).
 - Сборка и конфигурация: [ServerApplication](../SpaceBattle.Server/Hosting/ServerApplication.cs), [ConfiguredGameFactory](../SpaceBattle.Server/Composition/ConfiguredGameFactory.cs), [GameServerOptions](../SpaceBattle.Server/Configuration/GameServerOptions.cs).
-- Владение и остановка: [GameServerRuntime](../SpaceBattle.Lib/Server/Runtime/GameServerRuntime.cs), [GameServerLifetime](../SpaceBattle.Server/Hosting/GameServerLifetime.cs).
+- [GameServerLifetime](../SpaceBattle.Server/Hosting/GameServerLifetime.cs) запускает и останавливает [GameServerRuntime](../SpaceBattle.Lib/Server/Runtime/GameServerRuntime.cs). Переходы [WorkerHost](../SpaceBattle.Lib/Server/Runtime/WorkerHost.cs) проверяются в [WorkerLifecycleTests](../SpaceBattle.Lib.Tests/Threading/WorkerLifecycleTests.cs).
 - Проверка сети, scopes, перегрузки и завершения: [HttpServerTests](../SpaceBattle.Lib.Tests/Server/HttpServerTests.cs).
 
 - Результаты: [ResultChannelRegistry](../SpaceBattle.Server/Results/ResultChannelRegistry.cs) владеет каналами, [ResultChannel](../SpaceBattle.Server/Results/ResultChannel.cs) — резервами/буфером, [ResultWebSocketSession](../SpaceBattle.Server/Results/ResultWebSocketSession.cs) — sender/receiver и их завершением. [WebSocketServerTests](../SpaceBattle.Lib.Tests/Server/WebSocketServerTests.cs) расширяет partial-класс HttpServerTests и использует тот же тестовый хост.

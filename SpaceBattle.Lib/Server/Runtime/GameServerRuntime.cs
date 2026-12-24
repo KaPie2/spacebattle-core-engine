@@ -1,5 +1,3 @@
-using System.Collections.Concurrent;
-
 namespace SpaceBattle.Lib.Server;
 
 /// <summary>Owns worker lifetimes and adapts the submission registry to GameCommandRouter.</summary>
@@ -9,8 +7,9 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
     private readonly GameCommandRouter _router = new();
     private readonly Dictionary<string, ICommandReceiver> _receivers = new(StringComparer.Ordinal);
     private readonly WorkerHost[] _workers;
-    private bool _started;
-    private bool _accepting;
+    private LifecyclePhase _phase = LifecyclePhase.Created;
+    public LifecyclePhase Phase { get { lock (_lifecycle) return _phase; } }
+    private bool CanAccept => _phase == LifecyclePhase.Running;
     private Task? _shutdown;
 
     public GameServerRuntime(int workerCount, int capacity, TimeSpan quantum,
@@ -39,7 +38,7 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
                 quantum, TimeProvider.System,
                 command => new ScopedGameCommand(scopes, game.Scope, command), exceptionHandler));
             var host = new WorkerHost($"worker-{index + 1}", capacity, games.Count, scheduled,
-                scopes.Create(), exceptionHandler, executorsPerWorker, FailTransfers);
+                scopes.Create(), exceptionHandler, executorsPerWorker, WorkerFailed);
             _workers[index] = host;
             foreach (var game in assigned)
             {
@@ -51,7 +50,10 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
         }
     }
 
-    public int RunningWorkerCount => _workers.Count(worker => worker.IsRunning);
+    public int RunningWorkerCount
+    {
+        get { lock (_lifecycle) return _workers.Count(worker => worker.Phase == LifecyclePhase.Running); }
+    }
 
     public bool TryGet(string gameId, out ICommandReceiver receiver) =>
         _receivers.TryGetValue(gameId, out receiver!);
@@ -60,16 +62,16 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
     {
         lock (_lifecycle)
         {
-            if (_shutdown is not null) throw new InvalidOperationException("The runtime has stopped.");
-            if (_started) return;
+            if (CanAccept) return;
+            if (_phase != LifecyclePhase.Created) throw new InvalidOperationException($"Cannot start a {_phase} server.");
             try
             {
                 foreach (var worker in _workers) worker.Start();
-                _started = true;
-                _accepting = true;
+                _phase = LifecyclePhase.Running;
             }
             catch
             {
+                _phase = LifecyclePhase.Faulted;
                 _shutdown = StopWorkersAsync();
                 throw;
             }
@@ -80,7 +82,7 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
     {
         lock (_lifecycle)
         {
-            if (!_accepting || _workers.Any(worker => worker.Failure is not null)) throw new InvalidOperationException(SubmissionReasons.ServerStopped);
+            if (!CanAccept) throw new InvalidOperationException(SubmissionReasons.ServerStopped);
             var result = _router.Route(gameId, command);
             if (result != CommandRoutingResult.Accepted)
                 throw new InvalidOperationException(result == CommandRoutingResult.QueueFull
@@ -92,8 +94,20 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
     {
         lock (_lifecycle)
         {
-            _accepting = false;
-            return _shutdown ??= StopWorkersAsync();
+            if (_shutdown is not null) return _shutdown;
+            if (_phase != LifecyclePhase.Faulted) _phase = LifecyclePhase.Stopping;
+            return _shutdown = StopWorkersAsync();
+        }
+    }
+
+    private void WorkerFailed(WorkerHost failed, Exception error)
+    {
+        lock (_lifecycle)
+        {
+            failed.MarkFaulted(error);
+            _phase = LifecyclePhase.Faulted;
+            FailTransfers();
+            foreach (var worker in _workers) worker.RequestStop();
         }
     }
 
@@ -101,14 +115,22 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
     {
         // Admission is closed under _lifecycle. A target with no work must not exit mid-transfer.
         await Task.WhenAll(_transfers.Values.Select(t => t.Task)).ConfigureAwait(false);
-        foreach (var worker in _workers) worker.RequestStop();
+        lock (_lifecycle)
+        {
+            foreach (var worker in _workers) worker.RequestStop();
+        }
         // Join only after closing admission. Never hold a lock required by game commands.
         await Task.Run(() =>
         {
-            foreach (var worker in _workers) worker.JoinAndDispose();
+            foreach (var worker in _workers)
+            {
+                worker.JoinAndDispose();
+                lock (_lifecycle) worker.MarkJoined();
+            }
             var failures = _workers.Select(worker => worker.Failure).OfType<Exception>().ToArray();
             if (failures.Length > 0) throw new AggregateException("Game execution failed; pending work was not completed.", failures);
-        });
+        }).ConfigureAwait(false);
+        lock (_lifecycle) _phase = LifecyclePhase.Stopped;
     }
 
     public async ValueTask DisposeAsync() => await StopAsync().ConfigureAwait(false);
@@ -116,81 +138,6 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
     private sealed class RoutedReceiver(GameServerRuntime server, string gameId) : ICommandReceiver
     {
         public void Receive(ICommand command) => server.Receive(gameId, command);
-    }
-
-    private sealed class WorkerHost
-    {
-        private readonly BlockingCollection<ICommand> _inbox;
-        private readonly GameWorker _worker;
-        private readonly GameThread _thread;
-        private readonly GameExecutorPool _executors;
-        private volatile Exception? _failure;
-        public Exception? Failure => _failure;
-        private readonly Action _onFailure;
-        public string Id { get; }
-        public int Capacity { get; }
-        public int ExecutorCount { get; }
-        public int BusyExecutors => _executors.Busy;
-        public GameWorker Dispatcher => _worker;
-        public int Pending => Volatile.Read(ref _pending);
-        private int _pending;
-        private volatile bool _stopping;
-        private volatile bool _running;
-        private bool _started;
-
-        public WorkerHost(string id, int capacity, int gameCount, IReadOnlyDictionary<string, ScheduledGame> games,
-            object initialScope, Func<ICommand, Exception, ICommand> exceptionHandler, int executorCount, Action onFailure)
-        {
-            Id = id;
-            Capacity = capacity;
-            ExecutorCount = executorCount;
-            _onFailure = onFailure;
-            // At most one outstanding control message per game. Commands still share the original quota.
-            _inbox = new BlockingCollection<ICommand>((int)Math.Min(int.MaxValue, (long)capacity + gameCount));
-            _executors = new GameExecutorPool(executorCount);
-            _worker = new GameWorker(_inbox, games, exceptionHandler, executors: _executors);
-            _thread = new GameThread(_inbox, exceptionHandler, initialScope);
-            _thread.SetStrategy(Iterate);
-        }
-
-        public bool IsRunning => _running;
-
-        public void Start()
-        {
-            _running = true;
-            try { _executors.Start(); _thread.Start(); _started = true; }
-            catch { _executors.StopAndJoin(); _running = false; throw; }
-        }
-
-        // All quota changes are serialized by the runtime's admission lock.
-        public void Charge(int delta) => Volatile.Write(ref _pending, _pending + delta);
-
-        private void Iterate()
-        {
-            try { _worker.RunIteration(); }
-            catch (Exception error)
-            {
-                _failure = error;
-                _onFailure();
-                _thread.StopImmediately();
-                return;
-            }
-            if (_stopping && Volatile.Read(ref _pending) == 0)
-                _thread.StopImmediately();
-        }
-
-        public void RequestStop() => _stopping = true;
-
-        public void JoinAndDispose()
-        {
-            if (_started) _thread.Join();
-            _executors.Dispose();
-            // A final quantum may return after the dispatcher observed pending == 0.
-            while (_executors.TryComplete(out var completion))
-                if (completion.Error is not null) _failure ??= completion.Error;
-            _running = false;
-            _inbox.Dispose();
-        }
     }
 
     private sealed class PendingCommand(ICommand inner,

@@ -4,7 +4,10 @@ public enum TransferResult { Transferred, AlreadyAssigned, InProgress, UnknownGa
 
 public sealed record GameAssignment(string GameId, int Pending, bool Transferring, bool Running = false);
 public sealed record WorkerStatus(string WorkerId, int Pending, int Capacity, int Executors,
-    int BusyExecutors, IReadOnlyList<GameAssignment> Games);
+    int BusyExecutors, IReadOnlyList<GameAssignment> Games)
+{
+    public LifecyclePhase Phase { get; init; } = LifecyclePhase.Running;
+}
 public sealed record WorkerMove(string GameId, string Source, string Target);
 
 public interface IWorkerTransfers
@@ -28,8 +31,9 @@ public sealed partial class GameServerRuntime
             return _workers.Select(worker => new WorkerStatus(worker.Id, worker.Pending, worker.Capacity,
                 worker.ExecutorCount, worker.BusyExecutors, assignments[worker]
                     .Select(route => new GameAssignment(route.Id, route.Pending, _transfers.ContainsKey(route.Id),
-                        worker.IsRunning && worker.Dispatcher.HasLease(route.Id)))
-                    .ToArray())).ToArray();
+                        worker.Dispatcher.HasLease(route.Id)))
+                    .ToArray())
+            { Phase = worker.Phase }).ToArray();
         }
     }
 
@@ -39,7 +43,7 @@ public sealed partial class GameServerRuntime
         lock (_lifecycle)
         {
             // Samples are advisory. A manual move, a completed command or shutdown wins the race.
-            if (!_accepting || _workers.Any(w => w.Failure is not null)) return false;
+            if (!CanAccept) return false;
             if (!_routes.TryGetValue(move.GameId, out var route) || route.Owner.Id != move.Source ||
                 route.Pending == 0 || route.Owner.BusyExecutors < route.Owner.ExecutorCount) return false;
             var target = _workers.FirstOrDefault(worker => worker.Id == move.Target);
@@ -55,7 +59,7 @@ public sealed partial class GameServerRuntime
     {
         lock (_lifecycle)
         {
-            if (!_accepting || _workers.Any(w => w.Failure is not null)) return Task.FromResult(TransferResult.Stopped);
+            if (!CanAccept) return Task.FromResult(TransferResult.Stopped);
             if (!_routes.TryGetValue(gameId, out var route)) return Task.FromResult(TransferResult.UnknownGame);
             var target = _workers.FirstOrDefault(w => w.Id == targetWorkerId);
             return target is null ? Task.FromResult(TransferResult.UnknownWorker) : route.Transfer(target, allowRunning: true);
@@ -64,12 +68,13 @@ public sealed partial class GameServerRuntime
 
     private void FailTransfers()
     {
-        lock (_lifecycle)
+        foreach (var (gameId, transfer) in _transfers)
         {
-            _accepting = false;
-            foreach (var transfer in _transfers.Values) transfer.TrySetResult(TransferResult.Stopped);
-            _transfers.Clear();
+            // This dispatcher cannot drain work stranded at a cancelled handoff.
+            _routes[gameId].Owner.Abort();
+            transfer.TrySetResult(TransferResult.Stopped);
         }
+        _transfers.Clear();
     }
 
     // One stable address per game. Route changes and admission use the same lock.

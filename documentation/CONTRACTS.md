@@ -129,11 +129,13 @@ JSON использует camelCase. Status: `succeeded` или `failed`; error.
 
 ## Worker / executor (ADR-020)
 
-GameServerRuntime имеет последний необязательный аргумент executorsPerWorker=1. Положительный GameServerOptions.ExecutorsPerWorker передаётся Program; appsettings задаёт 2. Игровых потоков: WorkerCount диспетчеров и WorkerCount * ExecutorsPerWorker исполнителей.
+GameServerRuntime принимает необязательные аргументы executorsPerWorker=1 и lateCommandCapacity=32. В appsettings заданы два исполнителя на воркер. Всего запускается WorkerCount диспетчеров и WorkerCount * ExecutorsPerWorker исполнителей.
 
 GameScheduler.TryLease переводит Ready в Running; Complete вызывается диспетчером после GameExecutorPool.Completion. Поступления во время Running остаются в GameSlot и после возврата добавляются в хвост очереди. Непустая игра возвращается в Ready, пустая в Empty. Сетевой контракт и ICommand.Execute не меняются. Полная квота WorkerHost включает inbox, ожидающие и выполняемые команды; занятость всех executor-ов сама по себе не отказ, исчерпание backlog возвращает прежний 429.
 
-Runtime всегда использует пул, GameWorker без пула сохраняет синхронную композицию. Остановка закрывает приём и ожидает все потоки. Фатальная ошибка кванта прекращает диспетчеризацию и приём. StopAsync после join бросает AggregateException. Балансировка работает только между работающими воркерами. Автоматическая замена после сбоя остаётся отдельной задачей. Зависший Execute может не дать shutdown завершиться.
+GameServerRuntime.Phase и поле `phase` каждого воркера в GET /internal/workers принимают значения Created, Running, Stopping, Stopped и Faulted. RunningWorkerCount считает только Running. Повторный Start в Running безопасен. После начала остановки или фатального сбоя Start отклоняется. Все вызовы StopAsync разделяют одну задачу. Пока завершается штатный перенос, сервер уже закрывает приём, а диспетчеры ещё могут работать в Running.
+
+Фатальный сбой закрывает приём и прерывает незавершённые переносы. Диспетчер источника прерванного переноса получает немедленный запрос остановки. Неисполненный остаток остаётся в Pending и приводит к Faulted. Остальные исправные воркеры завершают принятую работу. После присоединения потоков StopAsync сообщает AggregateException. При Faulted у игры ещё может быть выданный квант. Зависший Execute не прерывается. Автоматическая замена воркера остаётся отдельной задачей.
 
 ## Ручной перенос внутри процесса (ADR-021)
 
