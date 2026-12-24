@@ -126,3 +126,11 @@ JSON использует camelCase. Status: `succeeded` или `failed`; error.
 `ResultChannelRegistry` ограничивает число сессий; `ResultChannel` — всё зарезервированное, буферизованное и отправляемое по каналу. `ResultWebSocketSession` имеет одного sender и одного receiver; отправка и close ограничены тайм-аутом. Настройки: `MaxResultConnections=64`, `ResultCapacity=128`, `ResultSendTimeoutMilliseconds=5000`, все строго положительны.
 
 Разрыв не отменяет принятую работу; результаты старого канала не переносятся на новый. Нет replay, дедупликации или подтверждения получения клиентом. Между HTTP-ответом и WS-результатом нет порядка; между играми нет общего FIFO. При shutdown закрывается приём, runtime завершает принятое, затем каналы дренируются в пределах тайм-аута и закрываются с 1001 либо прерываются. Зависший Execute принудительно не прерывается.
+
+## Worker / executor (ADR-020)
+
+GameServerRuntime имеет последний необязательный аргумент executorsPerWorker=1. Положительный GameServerOptions.ExecutorsPerWorker передаётся Program; appsettings задаёт 2. Игровых потоков: WorkerCount диспетчеров и WorkerCount * ExecutorsPerWorker исполнителей.
+
+GameScheduler.TryLease переводит Ready в Running; Complete вызывается диспетчером после GameExecutorPool.Completion. Поступления во время Running остаются в GameSlot и после возврата добавляются в хвост очереди. Непустая игра возвращается в Ready, пустая в Empty. Сетевой контракт и ICommand.Execute не меняются. Полная квота WorkerHost включает inbox, ожидающие и выполняемые команды; занятость всех executor-ов сама по себе не отказ, исчерпание backlog возвращает прежний 429.
+
+Runtime всегда использует пул, GameWorker без пула сохраняет синхронную композицию. Остановка закрывает приём и ожидает все потоки. Фатальная ошибка кванта прекращает диспетчеризацию и приём; StopAsync после join бросает AggregateException, не объявляя остаток выполненным. В этой базе нет автоматической замены и переноса: они остаются в отдельных PR. Зависший Execute может не дать shutdown завершиться.

@@ -15,8 +15,9 @@ public sealed class GameServerRuntime : IGameReceiverRegistry, IAsyncDisposable
 
     public GameServerRuntime(int workerCount, int capacity, TimeSpan quantum,
         IReadOnlyList<GameSession> games, IGameScopeFactory scopes,
-        Func<ICommand, Exception, ICommand> exceptionHandler)
+        Func<ICommand, Exception, ICommand> exceptionHandler, int executorsPerWorker = 1)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(executorsPerWorker);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(workerCount);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(quantum, TimeSpan.Zero);
@@ -34,7 +35,7 @@ public sealed class GameServerRuntime : IGameReceiverRegistry, IAsyncDisposable
             var scheduled = assigned.ToDictionary(game => game.Id, game => new ScheduledGame(
                 quantum, TimeProvider.System,
                 command => new ScopedGameCommand(scopes, game.Scope, command), exceptionHandler));
-            var host = new WorkerHost(capacity, scheduled, scopes.Create(), exceptionHandler);
+            var host = new WorkerHost(capacity, scheduled, scopes.Create(), exceptionHandler, executorsPerWorker);
             _workers[index] = host;
             foreach (var game in assigned)
             {
@@ -73,7 +74,7 @@ public sealed class GameServerRuntime : IGameReceiverRegistry, IAsyncDisposable
     {
         lock (_lifecycle)
         {
-            if (!_accepting) throw new InvalidOperationException(SubmissionReasons.ServerStopped);
+            if (!_accepting || _workers.Any(worker => worker.Failure is not null)) throw new InvalidOperationException(SubmissionReasons.ServerStopped);
             var result = _router.Route(gameId, command);
             if (result != CommandRoutingResult.Accepted)
                 throw new InvalidOperationException(result == CommandRoutingResult.QueueFull
@@ -97,6 +98,8 @@ public sealed class GameServerRuntime : IGameReceiverRegistry, IAsyncDisposable
         return Task.Run(() =>
         {
             foreach (var worker in _workers) worker.JoinAndDispose();
+            var failures = _workers.Select(worker => worker.Failure).OfType<Exception>().ToArray();
+            if (failures.Length > 0) throw new AggregateException("Game execution failed; pending work was not completed.", failures);
         });
     }
 
@@ -112,6 +115,9 @@ public sealed class GameServerRuntime : IGameReceiverRegistry, IAsyncDisposable
         private readonly BlockingCollection<ICommand> _inbox;
         private readonly GameWorker _worker;
         private readonly GameThread _thread;
+        private readonly GameExecutorPool _executors;
+        private volatile Exception? _failure;
+        public Exception? Failure => _failure;
         private readonly int _capacity;
         private readonly Func<ICommand, Exception, ICommand> _exceptionHandler;
         private int _pending;
@@ -120,12 +126,13 @@ public sealed class GameServerRuntime : IGameReceiverRegistry, IAsyncDisposable
         private bool _started;
 
         public WorkerHost(int capacity, IReadOnlyDictionary<string, ScheduledGame> games,
-            object initialScope, Func<ICommand, Exception, ICommand> exceptionHandler)
+            object initialScope, Func<ICommand, Exception, ICommand> exceptionHandler, int executorCount)
         {
             _capacity = capacity;
             _exceptionHandler = exceptionHandler;
             _inbox = new BlockingCollection<ICommand>(capacity);
-            _worker = new GameWorker(_inbox, games, exceptionHandler);
+            _executors = new GameExecutorPool(executorCount);
+            _worker = new GameWorker(_inbox, games, exceptionHandler, executors: _executors);
             _thread = new GameThread(_inbox, exceptionHandler, initialScope);
             _thread.SetStrategy(Iterate);
         }
@@ -135,15 +142,15 @@ public sealed class GameServerRuntime : IGameReceiverRegistry, IAsyncDisposable
         public void Start()
         {
             _running = true;
-            try { _thread.Start(); _started = true; }
-            catch { _running = false; throw; }
+            try { _executors.Start(); _thread.Start(); _started = true; }
+            catch { _executors.StopAndJoin(); _running = false; throw; }
         }
 
         public bool TryEnqueue(GameCommandMessage message)
         {
             // Admission is serialized by the runtime. Count ALL accepted commands,
             // including those already delivered from inbox to a game's private queue.
-            if (Volatile.Read(ref _pending) >= _capacity) return false;
+            if (_failure is not null || _stopping || Volatile.Read(ref _pending) >= _capacity) return false;
             Interlocked.Increment(ref _pending);
             bool accepted = false;
             try
@@ -163,7 +170,13 @@ public sealed class GameServerRuntime : IGameReceiverRegistry, IAsyncDisposable
 
         private void Iterate()
         {
-            _worker.RunIteration();
+            try { _worker.RunIteration(); }
+            catch (Exception error)
+            {
+                _failure = error;
+                _thread.StopImmediately();
+                return;
+            }
             if (_stopping && Volatile.Read(ref _pending) == 0)
                 _thread.StopImmediately();
         }
@@ -173,6 +186,10 @@ public sealed class GameServerRuntime : IGameReceiverRegistry, IAsyncDisposable
         public void JoinAndDispose()
         {
             if (_started) _thread.Join();
+            _executors.Dispose();
+            // A final quantum may return after the dispatcher observed pending == 0.
+            while (_executors.TryComplete(out var completion))
+                if (completion.Error is not null) _failure ??= completion.Error;
             _running = false;
             _inbox.Dispose();
         }

@@ -1,51 +1,32 @@
 # Текущая передача контекста
 
-Дата: 11.12.2026. Рабочая папка: корень клона проекта. Ветка: `feature_ioc`.
-База: `43b553eb5a396ccae111f5e821468ebfb6a97231` (`feat: integrate HTTP server with agentic harness`).
+Дата: 12.12.2026. Ветка feature/game-executor-pool. База = fa5dccbc72793e737df40847bd0ea8556ff52959 (main). 12.12.2026 пользователь запросила публикацию обычного PR в main; commit и push для этой задачи разрешены, merge не запрошен.
 
-## Запрос и границы
+## Запрос и основание
 
-- Пользователь согласовал HTTP для команд + WebSocket для результатов, попросил объяснить выбор в DECISIONS, затем поручил реализацию М2б/М3б по спецификации и AGENTS.
-- Последнее уточнение: тесты пользователь запустит самостоятельно в VS Code. После этого C#-тесты не запускать без нового запроса.
-- Commit/push не запрошены и не выполнялись. Работа остаётся в текущей папке/ветке.
+Пользователь исправила выбранную базу: executor pool должен быть отдельной веткой от main, а не от feature/remote-game-transfer. Прежняя база b61c232 включала несданные зависимости №57/58. Ветка пересоздана от origin/main, перенесены только изменения новой архитектуры. Локальный main и удалённые ветки не менялись.
 
-## Выполнено
+Применён навык spacebattle-context. Предыдущий diff и все новые файлы сохранены в stash с сообщением executor pool before moving to main, а также в игнорируемом artifacts/executor-pool-before-main и patch рядом. Существовавшие ранее stash не удалялись. Не применять этот stash целиком к main: он содержит контекст другой базы.
 
-- Прочитаны AGENTS, карта, контекст, требования, навыки server-contracts/testing; ранее в этой сессии прочитаны context и политики документации.
-- В начале реализации уже были незакоммиченные DECISIONS.md и этот handoff из предыдущих шагов; они сохранены и обновлены.
-- [ADR-015](../../DECISIONS.md) фиксирует выбор и реализованный контракт v1; проверенность поведения не заявлена.
-- [CommandSubmission](../../SpaceBattle.Lib/Server/Submission/CommandSubmission.cs): добавлен необязательный ResultChannelId, проверка commandId для канала, резервирование/откат резерва до runtime.Receive.
-- [CommandResults](../../SpaceBattle.Lib/Server/Submission/CommandResults.cs): DTO, узкие интерфейсы резерва и декоратор исходного Execute/реакции; ошибка реакции не маршрутизируется повторно. ICommand и scheduler не менялись.
-- [Results](../../SpaceBattle.Server/Results): реестр, ограниченный канал и WS endpoint/session. Один sender, неблокирующая публикация на воркере, тайм-ауты; принятая работа не отменяется отключением. Очередь закрытого канала освобождается.
-- Program/ServerApplication/GameServerLifetime собирают общий путь и дренирование при остановке; GameServerOptions/appsettings задают лимиты 64/128/5000 мс.
-- Написаны [WebSocketServerTests](../../SpaceBattle.Lib.Tests/Server/WebSocketServerTests.cs) (partial HttpServerTests) и [CommandResultTests](../../SpaceBattle.Lib.Tests/Server/CommandResultTests.cs). Существующий HTTP test host подключён к той же конфигурации results.
-- Добавлен [PowerShell demo](../../SpaceBattle.Server/requests/results-demo.ps1); инструкция в README. Демо не запускалось.
-- Синхронизированы DECISIONS, SPEC, CONTRACTS, MAP, ROADMAP, TESTING, README, CURRENT_STATE. М3б ожидает выполнения тестов.
+## Текущее содержимое
 
-## Проверки
+- GameSlot: Empty/Ready/Running, поступления во время Running присоединяются после возврата кванта.
+- GameExecutorPool: фиксированные потоки, одна выдача на executor, события завершения диспетчеру.
+- GameScheduler/GameWorker: эксклюзивные выдачи, FIFO, параллельность разных игр. Синхронная композиция оставлена для прежних самостоятельных клиентов.
+- Runtime из main адаптирован к пулу; ExecutorsPerWorker передаётся из конфигурации в Program, default=1, appsettings=2. Общий pending по-прежнему включает все принятые незавершённые команды.
+- Штатный stop дренирует принятое и join-ит весь пул. Фатальный сбой прекращает диспетчеризацию и приём; StopAsync после join явно бросает AggregateException. Проверяется также ошибка, пришедшая после освобождения последнего pending, на возврате кванта.
+- В main НЕТ supervisor/recovery и межсерверной миграции: они НЕ перенесены из №57/58. Автоматической замены здесь нет, второй владелец не создаётся. После отдельного слияния №58 адаптировать supervisor к join всего старого пула; для №57 дождаться возврата кванта перед capture.
+- Новые GameExecutorTests и изменения scheduler/HTTP/WebSocket тестов. Связанные с отсутствующими recovery/transfer тесты остались в резервной копии и не включены в ветку.
+- SPEC, ADR-020, CONTRACTS, MAP, ROADMAP, README и server-contracts skill отражают именно базу main.
 
-Подробный текущий отчёт — последний раздел [CURRENT_STATE](../CURRENT_STATE.md); старые 163 теста и показатели покрытия не относятся к новым изменениям.
+## Проверки и продолжение
 
-| Команда | Exit code и результат |
-| --- | --- |
-| `git status --short --branch`; `git log -1 --oneline` | 0; feature_ioc, база 43b553e |
-| `dotnet format SpaceBattle.sln --verify-no-changes --no-restore --verbosity minimal` | 0 на финальном коде |
-| `dotnet build SpaceBattle.sln --configuration Release --no-restore -m:1 -p:UseSharedCompilation=false --verbosity quiet` | 0, тесты компилируются; существующие CS9057 и nullable-предупреждения |
-| Целевой `dotnet test` и диагностический повтор до уточнения пользователя | Запуски остановлены, exit 1; результатов тестов нет. Запрос запуска вне песочницы отклонён |
-| Полный test и XPlat | Не выполнялись; пользователь запустит сама |
-| PowerShell Parser.ParseFile для demo | 0, синтаксис корректен; сеть не проверена |
-| `python -B scripts/check_harness.py`; `git diff --check` | 0; 21 документ, 5 навыков, 0 ошибок |
+Результаты этой базы записываются в [CURRENT_STATE](../CURRENT_STATE.md). Старые 213 тестов/покрытие относятся к b61c232 и не описывают нынешнюю ветку.
 
-## Неизвестное и продолжение
+Перед публикацией повторно проверены origin/main и diff: база не изменилась, посторонних изменений нет. PR должен содержать только executor pool и его документацию. Слияние выполняет пользователь. Зависший Execute не прерывается и может задержать остановку; автоматически восстановить аварийную игру эта ветка не обещает.
 
-- Выполнение тестов, сетевого demo и актуальное line/branch покрытие не подтверждены. Не объявлять М3б или quality gate зелёными по сборке.
-- В VS Code из корня: `dotnet test SpaceBattle.sln --configuration Release --filter "FullyQualifiedName~HttpServerTests|FullyQualifiedName~CommandResultTests"`.
-- Затем полный прогон: `dotnet test SpaceBattle.sln --configuration Release --collect "XPlat Code Coverage" --results-directory artifacts/test-results`.
-- При повторении проблемы сборки использовать `-m:1 -p:UseSharedCompilation=false`; результаты тестов в этой среде этим не были подтверждены.
-- Демо: запустить сервер по README, затем во втором терминале `& ./SpaceBattle.Server/requests/results-demo.ps1`.
-- v1 не содержит replay, дедупликацию, payload состояния и авторизацию игроков. Ошибки не транзакционные; итог асинхронных retry требует отдельного контракта.
-- Следующий шаг агента — изучить результаты запуска пользователя и исправить выявленные проблемы, сохраняя запрет на автоматический commit/push.
+## Публикация
 
-## Обсуждение отдельного PR
+12.12.2026 по запросу пользователя опубликован коммит реализации 728c788 и создан [PR №59](https://github.com/KaPie2/spacebattle-core-engine/pull/59): «Параллельное исполнение игр через ограниченный пул executor-ов». Head: feature/game-executor-pool, base: main, draft=false, state=open. Описание содержит результаты проверок, недостигнутый branch coverage и отсутствие зависимости от №57/58. Слияние не выполнялось. Следующий шаг — CI и ревью PR, без автоматического merge.
 
-Пользователь рассматривает отдельную ветку для WS и спрашивает о переносе от main. Проверено локально: main=e497bcb (отстаёт от сохранённого origin/main на 33 коммита), origin/main=b802466, feature_ioc=43b553e. Fetch в этом обсуждении не выполнялся. HTTP-сервер и харнесс входят в пять коммитов поверх сохранённого origin/main; WS ещё не закоммичен. Рекомендация: сейчас отделить рабочие правки новой веткой от текущего HEAD; для чистого PR в main сначала дождаться интеграции зависимостей либо использовать PR с базой feature_ioc. Если зависимости войдут в main, новый WS-коммит можно перенести на свежий origin/main. Это предложение, не выполненная операция: ветка не создана, commit/push не сделаны.
+CI №59 на b353b67 упал до сборки/тестов: WHITESPACE в GameWorker.cs, отступы else while. Добавлен явный блок else без изменения поведения; исправление предназначено для повторного CI.
