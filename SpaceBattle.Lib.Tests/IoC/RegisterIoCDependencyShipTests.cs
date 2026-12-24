@@ -3,6 +3,7 @@ using Xunit;
 
 namespace SpaceBattle.Lib.Tests;
 
+[Collection(IoCTestCollection.Name)]
 public class RegisterIoCDependencyShipTests : IDisposable
 {
     public RegisterIoCDependencyShipTests()
@@ -21,9 +22,9 @@ public class RegisterIoCDependencyShipTests : IDisposable
     [Fact]
     public void RegisterIoCDependencyShip_RegistersAllStrategiesSuccessfully()
     {
+        new RegisterIoCDependencyTransaction().Execute();
         new RegisterIoCDependencyShip().Execute();
 
-        // Ship.Create (без и с необязательной угловой скоростью)
         var shipWithAngVel = Ioc.Resolve<Ship>(
             "Ship.Create",
             "ship-ang",
@@ -41,36 +42,80 @@ public class RegisterIoCDependencyShipTests : IDisposable
             "ship-ioc",
             new NVector(1, 2),
             new NVector(3, 4),
-            new Angle(new int[] { 0, 360 }),
+            new Angle(new int[] { 1, 8 }),
             100,
-            10
+            10,
+            new Angle(new int[] { 2, 8 })
         );
         Assert.NotNull(ship);
         Assert.Equal("ship-ioc", ship.Id);
 
         // Ship.Move
         var moveCmd = Ioc.Resolve<ICommand>("Ship.Move", ship);
-        Assert.NotNull(moveCmd);
         moveCmd.Execute();
         Assert.Equal(new NVector(4, 6), ship.Position);
+        Assert.Equal(90, ship.FuelLevel);
 
-        // Ship.CreateSnapshot
+        // Ship.Rotate
+        var rotateCmd = Ioc.Resolve<ICommand>("Ship.Rotate", ship);
+        rotateCmd.Execute();
+        Assert.Equal(new Angle(new int[] { 3, 8 }), ship.Angle);
+
+        // Ship.Move и Ship.Rotate через словарь состояния с Transaction.Manager
+        var state = new UObject(new Dictionary<string, object>(StringComparer.Ordinal) { ["Ship"] = ship });
+        Ioc.Resolve<ICommand>("Ship.Move", state).Execute();
+        Assert.Equal(new NVector(7, 10), ship.Position);
+        Assert.Equal(new NVector(7, 10), state["Position"]);
+        Assert.Equal(80, ship.FuelLevel);
+        Assert.Equal(80, state["FuelLevel"]);
+
+        Ioc.Resolve<ICommand>("Ship.Rotate", state).Execute();
+        Assert.Equal(new Angle(new int[] { 5, 8 }), ship.Angle);
+        Assert.Equal(new Angle(new int[] { 5, 8 }), state["Angle"]);
+
+        // Откат Ship.Rotate при несовместимом знаменателе
+        ship.AngleVelocity = new Angle(new int[] { 1, 16 });
+        Assert.Throws<ArgumentException>(() => Ioc.Resolve<ICommand>("Ship.Rotate", state).Execute());
+        Assert.Equal(new Angle(new int[] { 5, 8 }), ship.Angle);
+        Assert.Equal(new Angle(new int[] { 5, 8 }), state["Angle"]);
+
+        // Ошибка при неверном аргументе
+        Assert.Throws<ArgumentException>(() => Ioc.Resolve<ICommand>("Ship.Move"));
+        Assert.Throws<ArgumentException>(() => Ioc.Resolve<ICommand>("Ship.Move", "not-a-ship"));
+        Assert.Throws<ArgumentException>(() => Ioc.Resolve<ICommand>("Ship.Rotate", new Dictionary<string, object>()));
+
+        // Snapshots & JSON
         var snapshot = Ioc.Resolve<ShipSnapshot>("Ship.CreateSnapshot", ship);
-        Assert.NotNull(snapshot);
         Assert.Equal("ship-ioc", snapshot.ShipId);
 
-        // Ship.FromSnapshot
         var restoredFromSnapshot = Ioc.Resolve<Ship>("Ship.FromSnapshot", snapshot);
-        Assert.NotNull(restoredFromSnapshot);
         Assert.Equal(ship.Position, restoredFromSnapshot.Position);
 
-        // Ship.ToJson
         var json = Ioc.Resolve<string>("Ship.ToJson", ship);
         Assert.Contains("ship-ioc", json);
 
-        // Ship.FromJson
         var restoredFromJson = Ioc.Resolve<Ship>("Ship.FromJson", json);
-        Assert.NotNull(restoredFromJson);
         Assert.Equal(ship.Position, restoredFromJson.Position);
+    }
+
+    [Fact]
+    public void RegisterIoCDependencyShip_FallbackWithoutRegisteredTransactionManager_StillExecutes()
+    {
+        new RegisterIoCDependencyShip().Execute();
+
+        var ship = Ioc.Resolve<Ship>(
+            "Ship.Create",
+            "ship-fallback",
+            new NVector(0, 0),
+            new NVector(2, 3),
+            new Angle(new int[] { 0, 8 }),
+            20,
+            5);
+
+        Ioc.Resolve<ICommand>("Ship.Move", ship).Execute();
+
+        Assert.Equal(new NVector(2, 3), ship.Position);
+        Assert.Equal(15, ship.FuelLevel);
+        Assert.Equal(2, ship.DomainEvents.Count);
     }
 }

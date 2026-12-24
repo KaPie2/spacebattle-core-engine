@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace SpaceBattle.Lib;
 
-public class Ship : IMovingObject, IRotatingObject
+public class Ship : IMovingObject, IRotatingObject, IFuelable
 {
     private readonly object _id;
     private readonly List<IDomainEvent> _domainEvents = new();
@@ -22,14 +22,8 @@ public class Ship : IMovingObject, IRotatingObject
         get => _position;
         set
         {
-            if (value is null)
-            {
-                throw new ArgumentNullException(nameof(value));
-            }
-            if (value.Size != _velocity.Size)
-            {
-                throw new ArgumentException("Размерности векторов позиции и скорости должны совпадать.", nameof(value));
-            }
+            ArgumentNullException.ThrowIfNull(value);
+            _ = value + _velocity;
             _position = value;
         }
     }
@@ -39,14 +33,8 @@ public class Ship : IMovingObject, IRotatingObject
         get => _velocity;
         set
         {
-            if (value is null)
-            {
-                throw new ArgumentNullException(nameof(value));
-            }
-            if (value.Size != _position.Size)
-            {
-                throw new ArgumentException("Размерности векторов позиции и скорости должны совпадать.", nameof(value));
-            }
+            ArgumentNullException.ThrowIfNull(value);
+            _ = _position + value;
             _velocity = value;
         }
     }
@@ -68,10 +56,7 @@ public class Ship : IMovingObject, IRotatingObject
         get => _fuelLevel;
         set
         {
-            if (value < 0)
-            {
-                throw new ArgumentOutOfRangeException(nameof(value), "Запас топлива не может быть отрицательным.");
-            }
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
             _fuelLevel = value;
         }
     }
@@ -81,10 +66,7 @@ public class Ship : IMovingObject, IRotatingObject
         get => _fuelConsumption;
         set
         {
-            if (value < 0)
-            {
-                throw new ArgumentOutOfRangeException(nameof(value), "Расход топлива не может быть отрицательным.");
-            }
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
             _fuelConsumption = value;
         }
     }
@@ -98,23 +80,18 @@ public class Ship : IMovingObject, IRotatingObject
         int fuelConsumption,
         Angle? angleVelocity = null)
     {
-        _id = id ?? throw new ArgumentNullException(nameof(id));
-        if (fuelLevel < 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(fuelLevel), "Начальный запас топлива не может быть отрицательным.");
-        }
-        if (fuelConsumption < 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(fuelConsumption), "Расход топлива не может быть отрицательным.");
-        }
+        ArgumentNullException.ThrowIfNull(id);
+        ArgumentOutOfRangeException.ThrowIfNegative(fuelLevel);
+        ArgumentOutOfRangeException.ThrowIfNegative(fuelConsumption);
+        ArgumentNullException.ThrowIfNull(position);
+        ArgumentNullException.ThrowIfNull(velocity);
+        _ = position + velocity;
+        ArgumentNullException.ThrowIfNull(direction);
 
-        _position = position ?? throw new ArgumentNullException(nameof(position));
-        _velocity = velocity ?? throw new ArgumentNullException(nameof(velocity));
-        if (_position.Size != _velocity.Size)
-        {
-            throw new ArgumentException("Размерности векторов позиции и скорости должны совпадать.", nameof(velocity));
-        }
-        _angle = direction ?? throw new ArgumentNullException(nameof(direction));
+        _id = id;
+        _position = position;
+        _velocity = velocity;
+        _angle = direction;
         _angleVelocity = angleVelocity ?? new Angle(new int[] { 0, direction.Denominator });
         _fuelLevel = fuelLevel;
         _fuelConsumption = fuelConsumption;
@@ -122,19 +99,28 @@ public class Ship : IMovingObject, IRotatingObject
 
     public void Move()
     {
+        ApplyTransactionalMove(Position + Velocity, BurnFuelForMove());
+    }
+
+    internal int BurnFuelForMove()
+    {
         if (FuelLevel < FuelConsumption)
         {
             throw new InvalidOperationException("Недостаточно топлива для выполнения перемещения.");
         }
 
+        return FuelLevel - FuelConsumption;
+    }
+
+    internal void ApplyTransactionalMove(NVector newPosition, int newFuelLevel)
+    {
         var oldPos = Position;
-        var newPos = Position + Velocity;
+        var burned = FuelLevel - newFuelLevel;
+        FuelLevel = newFuelLevel;
+        Position = newPosition;
 
-        Position = newPos;
-        FuelLevel -= FuelConsumption;
-
-        _domainEvents.Add(new PositionChangedEvent(Id, oldPos, newPos));
-        _domainEvents.Add(new FuelBurnedEvent(Id, FuelLevel, FuelConsumption));
+        _domainEvents.Add(new PositionChangedEvent(Id, oldPos, newPosition));
+        _domainEvents.Add(new FuelBurnedEvent(Id, newFuelLevel, burned));
     }
 
     public void ClearDomainEvents()
@@ -175,28 +161,25 @@ public class Ship : IMovingObject, IRotatingObject
 
     public static Ship FromSnapshot(ShipSnapshot snapshot)
     {
-        if (snapshot == null)
+        ArgumentNullException.ThrowIfNull(snapshot);
+        var (position, velocity, direction) = snapshot switch
         {
-            throw new ArgumentNullException(nameof(snapshot));
-        }
+            { Position: { } pos, Velocity: { } vel, Direction: { Length: >= 2 } dir } => (pos, vel, dir),
+            _ => throw new ArgumentException("Снимок корабля содержит некорректные геометрические данные.", nameof(snapshot))
+        };
 
-        if (snapshot.Position == null || snapshot.Velocity == null || snapshot.Direction == null || snapshot.Direction.Length < 2)
+        var angleVelocity = snapshot.AngleVelocity switch
         {
-            throw new ArgumentException("Снимок корабля содержит некорректные геометрические данные.", nameof(snapshot));
-        }
-
-        if (snapshot.AngleVelocity is not null && snapshot.AngleVelocity.Length < 2)
-        {
-            throw new ArgumentException("Снимок корабля содержит некорректную угловую скорость.", nameof(snapshot));
-        }
-
-        var angleVelocity = snapshot.AngleVelocity is not null ? new Angle(snapshot.AngleVelocity) : null;
+            null => null,
+            { Length: >= 2 } raw => new Angle(raw),
+            _ => throw new ArgumentException("Снимок корабля содержит некорректную угловую скорость.", nameof(snapshot))
+        };
 
         return new Ship(
             snapshot.ShipId,
-            new NVector(snapshot.Position),
-            new NVector(snapshot.Velocity),
-            new Angle(snapshot.Direction),
+            new NVector(position),
+            new NVector(velocity),
+            new Angle(direction),
             snapshot.FuelLevel,
             snapshot.FuelConsumption,
             angleVelocity
@@ -205,10 +188,7 @@ public class Ship : IMovingObject, IRotatingObject
 
     public static Ship FromJson(string json)
     {
-        if (string.IsNullOrWhiteSpace(json))
-        {
-            throw new ArgumentException("JSON не может быть пустым.", nameof(json));
-        }
+        ArgumentException.ThrowIfNullOrWhiteSpace(json);
 
         var snapshot = JsonSerializer.Deserialize<ShipSnapshot>(json)
             ?? throw new InvalidOperationException("Не удалось восстановить состояние корабля из JSON.");

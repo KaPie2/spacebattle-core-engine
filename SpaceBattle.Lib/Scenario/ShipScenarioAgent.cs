@@ -2,60 +2,45 @@ namespace SpaceBattle.Lib;
 
 public class ShipScenarioAgent
 {
-    // Первый проход: прямая проверка агрегата «Корабль» без серверного контекста
+    // Первый проход: прямая проверка агрегата «Корабль» с транзакцией и откатом при ошибке
     public ScenarioResult ExecuteDirect(Ship ship, MoveShipRequest request)
     {
-        if (ship == null)
-        {
-            throw new ArgumentNullException(nameof(ship));
-        }
+        ArgumentNullException.ThrowIfNull(ship);
+        ArgumentNullException.ThrowIfNull(request);
 
-        if (request == null)
+        var initialEventsCount = ship.DomainEvents.Count;
+        try
         {
-            throw new ArgumentNullException(nameof(request));
-        }
+            new MoveShipCommand(ship, new TransactionManager()).Execute();
 
-        if (ship.FuelLevel < ship.FuelConsumption)
+            return new ScenarioResult
+            {
+                IsSuccess = true,
+                Message = "Команда успешно выполнена.",
+                Position = ship.Position,
+                FuelLevel = ship.FuelLevel,
+                Events = ship.DomainEvents.Skip(initialEventsCount).ToList()
+            };
+        }
+        catch (Exception ex)
         {
             return new ScenarioResult
             {
                 IsSuccess = false,
-                Message = "Отказ: Недостаточно топлива для перемещения корабля.",
+                Message = $"Отказ: {ex.Message}",
                 Position = ship.Position,
                 FuelLevel = ship.FuelLevel,
                 Events = Array.Empty<IDomainEvent>()
             };
         }
-
-        ship.Move();
-
-        return new ScenarioResult
-        {
-            IsSuccess = true,
-            Message = "Команда успешно выполнена.",
-            Position = ship.Position,
-            FuelLevel = ship.FuelLevel,
-            Events = ship.DomainEvents.ToList()
-        };
     }
 
     // Итоговый проход: проверка пути от запроса через получатель команд (ICommandReceiver) до изменения состояния и события
     public ScenarioResult SendAndProcess(ICommandReceiver receiver, Ship ship, MoveShipRequest request)
     {
-        if (receiver == null)
-        {
-            throw new ArgumentNullException(nameof(receiver));
-        }
-
-        if (ship == null)
-        {
-            throw new ArgumentNullException(nameof(ship));
-        }
-
-        if (request == null)
-        {
-            throw new ArgumentNullException(nameof(request));
-        }
+        ArgumentNullException.ThrowIfNull(receiver);
+        ArgumentNullException.ThrowIfNull(ship);
+        ArgumentNullException.ThrowIfNull(request);
 
         var initialEventsCount = ship.DomainEvents.Count;
 
