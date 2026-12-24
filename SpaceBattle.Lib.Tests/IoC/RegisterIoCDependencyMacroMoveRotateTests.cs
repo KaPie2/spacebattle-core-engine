@@ -1,17 +1,16 @@
 using App;
 using Moq;
-using App.Scopes;
 
 namespace SpaceBattle.Lib.Tests;
 
-public class RegisterIoCDependencyMacroMoveRotateTests
+[Collection(IoCTestCollection.Name)]
+public class RegisterIoCDependencyMacroMoveRotateTests : IDisposable
 {
+    private readonly IoCTestScope _scope;
+
     public RegisterIoCDependencyMacroMoveRotateTests()
     {
-        new InitCommand().Execute();
-
-        var newScope = Ioc.Resolve<object>("IoC.Scope.Create");
-        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", newScope).Execute();
+        _scope = IoCTestScope.Enter();
     }
 
     [Fact]
@@ -80,4 +79,6 @@ public class RegisterIoCDependencyMacroMoveRotateTests
         rotateCmd1.Verify(c => c.Execute(), Times.Once);
         rotateCmd2.Verify(c => c.Execute(), Times.Once);
     }
+
+    public void Dispose() => _scope.Dispose();
 }

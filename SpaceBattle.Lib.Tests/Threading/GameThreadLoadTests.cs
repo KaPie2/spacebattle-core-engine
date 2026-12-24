@@ -3,21 +3,20 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using App;
-using App.Scopes;
 using Xunit;
 using SpaceBattle.Lib;
 
 namespace SpaceBattle.Lib.Tests;
 
-public class GameThreadLoadTests
+[Collection(IoCTestCollection.Name)]
+public class GameThreadLoadTests : IDisposable
 {
+    private readonly IoCTestScope _scope;
+
     public GameThreadLoadTests()
     {
         // инициализация скоупов и установка тестового контекста
-        new InitCommand().Execute();
-        var testScope = Ioc.Resolve<object>("IoC.Scope.Create");
-        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", testScope).Execute();
+        _scope = IoCTestScope.Enter();
     }
 
     [Fact]
@@ -215,4 +214,6 @@ public class GameThreadLoadTests
         }
         Assert.Equal(totalCommands, totalExecuted);
     }
+
+    public void Dispose() => _scope.Dispose();
 }

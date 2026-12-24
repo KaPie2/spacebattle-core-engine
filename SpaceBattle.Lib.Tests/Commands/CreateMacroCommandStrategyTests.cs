@@ -1,15 +1,17 @@
 using App;
 using Moq;
 using Xunit;
-using App.Scopes;
 
 namespace SpaceBattle.Lib.Tests;
 
-public class CreateMacroCommandStrategyTests
+[Collection(IoCTestCollection.Name)]
+public class CreateMacroCommandStrategyTests : IDisposable
 {
+    private readonly IoCTestScope _scope;
+
     public CreateMacroCommandStrategyTests()
     {
-        new InitCommand().Execute();
+        _scope = IoCTestScope.Enter();
     }
 
     [Fact]
@@ -82,4 +84,6 @@ public class CreateMacroCommandStrategyTests
         // Act + Assert
         Assert.Throws<Exception>(() => strategy.Resolve(new object[] { }));
     }
+
+    public void Dispose() => _scope.Dispose();
 }

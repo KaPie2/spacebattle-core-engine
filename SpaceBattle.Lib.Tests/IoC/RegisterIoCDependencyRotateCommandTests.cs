@@ -1,16 +1,18 @@
 using System.Windows.Input;
 using App;
-using App.Scopes;
 using Moq;
 using SpaceBattle.Lib;
 
 namespace SpaceBattle.Lib.Tests;
 
-public class RegisterIoCDependencyRotateCommandTests
+[Collection(IoCTestCollection.Name)]
+public class RegisterIoCDependencyRotateCommandTests : IDisposable
 {
+    private readonly IoCTestScope _scope;
+
     public RegisterIoCDependencyRotateCommandTests()
     {
-        new InitCommand().Execute();
+        _scope = IoCTestScope.Enter();
     }
 
     [Fact]
@@ -48,4 +50,6 @@ public class RegisterIoCDependencyRotateCommandTests
         var cmd = Ioc.Resolve<ICommand>("Commands.RotateCommand", rotatingObjectDict);
         Assert.NotNull(cmd);
     }
+
+    public void Dispose() => _scope.Dispose();
 }
