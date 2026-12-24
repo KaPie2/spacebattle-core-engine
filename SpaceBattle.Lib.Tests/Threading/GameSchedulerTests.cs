@@ -3,6 +3,31 @@ namespace SpaceBattle.Lib.Tests;
 public class GameSchedulerTests
 {
     [Fact]
+    public void RunningGameCannotBeLeasedAgain_AndOnlyCompletionRequeuesRemainingWork()
+    {
+        var scheduler = new GameScheduler();
+        var game = new TestGame(2, () => { });
+        var slot = scheduler.GetSlot(game);
+        Assert.Equal(GameSlotState.Empty, slot.State);
+        scheduler.NotifyReady(game);
+        Assert.Equal(GameSlotState.Ready, slot.State);
+        Assert.True(scheduler.TryLease(out var lease));
+        Assert.Same(slot, lease);
+        Assert.Equal(GameSlotState.Running, slot.State);
+        scheduler.NotifyReady(game);
+        Assert.False(scheduler.TryLease(out _));
+        game.Execute();
+        scheduler.Complete(slot);
+        Assert.Equal(GameSlotState.Ready, slot.State);
+        Assert.True(scheduler.TryLease(out lease));
+        game.Execute();
+        scheduler.Complete(lease);
+        Assert.Equal(GameSlotState.Empty, slot.State);
+        Assert.False(scheduler.TryLease(out _));
+        Assert.Throws<InvalidOperationException>(() => scheduler.Complete(lease));
+    }
+
+    [Fact]
     public void NotifyReady_RejectsNullGame()
     {
         var scheduler = new GameScheduler();

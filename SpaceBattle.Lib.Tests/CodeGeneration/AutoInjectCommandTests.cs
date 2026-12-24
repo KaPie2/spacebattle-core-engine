@@ -1,20 +1,20 @@
 using System;
 using System.Collections.Generic;
 using App;
-using App.Scopes;
 using Xunit;
 using SpaceBattle.Lib;
 
 namespace SpaceBattle.Lib.Tests;
 
-public class AutoInjectCommandTests
+[Collection(IoCTestCollection.Name)]
+public class AutoInjectCommandTests : IDisposable
 {
+    private readonly IoCTestScope _scope;
+
     public AutoInjectCommandTests()
     {
         // инициализация скоупов и установка тестового контекста
-        new InitCommand().Execute();
-        var testScope = Ioc.Resolve<object>("IoC.Scope.Create");
-        SetScope(testScope);
+        _scope = IoCTestScope.Enter();
     }
 
     [Fact]
@@ -184,6 +184,8 @@ public class AutoInjectCommandTests
 
         public void Execute() { }
     }
+
+    public void Dispose() => _scope.Dispose();
 }
 
 // вспомогательные классы для тестирования

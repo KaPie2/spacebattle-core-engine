@@ -1,7 +1,7 @@
 namespace SpaceBattle.Lib;
 
-/// <summary>Runs a queue of game commands in time slices on its owning worker.</summary>
-/// <remarks>The quantum ends between commands. Once attached, only the owning worker accesses the game.</remarks>
+/// <summary>Runs game commands in time slices under an exclusive executor lease.</summary>
+/// <remarks>The quantum ends between commands. The dispatcher accesses the queue only when no executor holds its lease.</remarks>
 public sealed class ScheduledGame : IScheduledGame, ICommandReceiver
 {
     private readonly Queue<ICommand> _commands = new();

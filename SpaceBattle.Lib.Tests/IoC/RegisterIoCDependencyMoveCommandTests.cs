@@ -1,16 +1,18 @@
 using System.Windows.Input;
 using App;
-using App.Scopes;
 using Moq;
 using SpaceBattle.Lib;
 
 namespace SpaceBattle.Lib.Tests;
 
-public class RegisterIoCDependencyMoveCommandTests
+[Collection(IoCTestCollection.Name)]
+public class RegisterIoCDependencyMoveCommandTests : IDisposable
 {
+    private readonly IoCTestScope _scope;
+
     public RegisterIoCDependencyMoveCommandTests()
     {
-        new InitCommand().Execute();
+        _scope = IoCTestScope.Enter();
     }
 
     [Fact]
@@ -46,4 +48,6 @@ public class RegisterIoCDependencyMoveCommandTests
         Assert.NotNull(cmd);
         cmd.Execute();
     }
+
+    public void Dispose() => _scope.Dispose();
 }

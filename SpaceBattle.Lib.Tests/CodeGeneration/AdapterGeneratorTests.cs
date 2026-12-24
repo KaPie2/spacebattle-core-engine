@@ -3,20 +3,20 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using App;
-using App.Scopes;
 using Xunit;
 using SpaceBattle.Lib;
 
 namespace SpaceBattle.Lib.Tests;
 
-public class AdapterGeneratorTests
+[Collection(IoCTestCollection.Name)]
+public class AdapterGeneratorTests : IDisposable
 {
+    private readonly IoCTestScope _scope;
+
     public AdapterGeneratorTests()
     {
         // инициализация скоупов и установка тестового контекста для изоляции
-        new InitCommand().Execute();
-        var testScope = Ioc.Resolve<object>("IoC.Scope.Create");
-        Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", testScope).Execute();
+        _scope = IoCTestScope.Enter();
     }
 
     [Fact]
@@ -152,6 +152,8 @@ public class AdapterGeneratorTests
             Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", originalScope).Execute();
         }
     }
+
+    public void Dispose() => _scope.Dispose();
 }
 
 // интерфейс для тестирования кастомных стратегий с атрибутом adapter
