@@ -12,6 +12,7 @@ public sealed class ConfiguredGameFactory
     private readonly IGameScopeFactory _scopes;
     private readonly Action<string> _log;
     private readonly Dictionary<string, HashSet<string>> _objectIds = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, IReadOnlyDictionary<string, IDictionary<string, object>>> _objects = new(StringComparer.Ordinal);
 
     public ConfiguredGameFactory(IGameScopeFactory scopes, Action<string> log)
     {
@@ -22,13 +23,20 @@ public sealed class ConfiguredGameFactory
     public GameSession Create(GameOptions options)
     {
         var objects = options.Objects.ToDictionary(item => item.Id,
-            item => (IDictionary<string, object>)new Dictionary<string, object>
-            {
-                ["Position"] = new NVector(item.Position),
-                ["Velocity"] = new NVector(item.Velocity)
-            }, StringComparer.Ordinal);
-        _objectIds.Add(options.Id, objects.Keys.ToHashSet(StringComparer.Ordinal));
+            item => new GameObjectSnapshotDto(item.Id, item.Position, item.Velocity, item.Direction?[0] ?? 0,
+                item.AngleVelocity?[0] ?? 0, item.FuelLevel ?? 0, item.FuelConsumption ?? 0,
+                item.Direction?[1] ?? 360).ToProperties(), StringComparer.Ordinal);
         var scope = _scopes.Create();
+        Attach(options.Id, scope, objects);
+        return new GameSession(options.Id, scope);
+    }
+
+    public void Attach(string gameId, object scope, IReadOnlyDictionary<string, IDictionary<string, object>> objects,
+        bool registerObjectLookup = true)
+    {
+        _objectIds.Add(gameId, objects.Keys.ToHashSet(StringComparer.Ordinal));
+        _objects.Add(gameId, objects);
+        Publish(gameId);
         _scopes.Execute(scope, new CallbackCommand(() =>
         {
             new RegisterAdapterCommand<IMovingObject>().Execute();
@@ -40,10 +48,38 @@ public sealed class ConfiguredGameFactory
             Ioc.Resolve<App.ICommand>("IoC.Register", "IMovingObject.Position.Set",
                 (Func<object[], object>)(args => new CallbackCommand(() =>
                     ((IDictionary<string, object>)args[0])["Position"] = (NVector)args[1]))).Execute();
-            Ioc.Resolve<App.ICommand>("IoC.Register", "Game.Object",
-                (Func<object[], object>)(args => objects[(string)args[0]])).Execute();
+            if (registerObjectLookup)
+                Ioc.Resolve<App.ICommand>("IoC.Register", "Game.Object",
+                    (Func<object[], object>)(args => objects[(string)args[0]])).Execute();
         }));
-        return new GameSession(options.Id, scope);
+    }
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, JsonElement> _published = new();
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    // Called during setup or by the exclusive executor, never from a GET handler.
+    public void Publish(string id)
+    {
+        var ships = _objects[id].Select(pair => GameObjectSnapshotDto.Capture(pair.Key, pair.Value)).ToArray();
+        _published[id] = JsonSerializer.SerializeToElement(ships, JsonOptions);
+    }
+
+    public JsonElement ReadShips(string id) => _published[id];
+
+    public ServerSnapshotDto CaptureStopped(IReadOnlyList<GameOptions> games,
+        IReadOnlyDictionary<string, string> routes, long generation)
+    {
+        var builder = new ServerSnapshotDocumentBuilder();
+        builder.BeginServer(ServerSnapshotReader.SupportedFormatVersion, generation);
+        foreach (var game in games)
+        {
+            builder.BeginGame(game.Id, game.Generation, routes[game.Id]);
+            foreach (var (id, values) in _objects[game.Id])
+                builder.AddObject(GameObjectSnapshotDto.Capture(id, values));
+            builder.EndGame();
+        }
+        builder.EndServer();
+        return builder.Build();
     }
 
     public IGameCommandFactory CreateCommandFactory() => new RegisteredGameCommandFactory(

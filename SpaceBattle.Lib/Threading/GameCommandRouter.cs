@@ -16,6 +16,12 @@ public sealed class GameCommandRouter
         _routes[gameId] = inbox;
     }
 
+    // A transfer can replace a direct route with a stable proxy. Never overwrite it on recovery.
+    internal void RegisterIfAbsent(string gameId, IWorkerInbox worker) => _routes.TryAdd(gameId, worker);
+
+    internal void ReplaceIfOwned(string gameId, IWorkerInbox previous, IWorkerInbox replacement) =>
+        _routes.TryUpdate(gameId, replacement, previous);
+
     public CommandRoutingResult Route(string gameId, ICommand command)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(gameId);

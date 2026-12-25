@@ -134,3 +134,21 @@ GameServerRuntime имеет последний необязательный а�
 GameScheduler.TryLease переводит Ready в Running; Complete вызывается диспетчером после GameExecutorPool.Completion. Поступления во время Running остаются в GameSlot и после возврата добавляются в хвост очереди. Непустая игра возвращается в Ready, пустая в Empty. Сетевой контракт и ICommand.Execute не меняются. Полная квота WorkerHost включает inbox, ожидающие и выполняемые команды; занятость всех executor-ов сама по себе не отказ, исчерпание backlog возвращает прежний 429.
 
 Runtime всегда использует пул, GameWorker без пула сохраняет синхронную композицию. Остановка закрывает приём и ожидает все потоки. Фатальная ошибка кванта прекращает диспетчеризацию и приём; StopAsync после join бросает AggregateException, не объявляя остаток выполненным. В этой базе нет автоматической замены и переноса: они остаются в отдельных PR. Зависший Execute может не дать shutdown завершиться.
+
+## Состояние и восстановление (ADR-023, 25.12.2026)
+
+Договорённость ветки feature/server-resilience для совместной интеграции. GET доступны без операторского ключа на демонстрационном сервере. Настройте разные GameServer:ServerId для разных процессов.
+
+| Маршрут | JSON |
+| --- | --- |
+| GET /workers | serverId, pending, capacity, busyExecutors, availableExecutors и workers[]. У воркера есть workerId, generation (число замен), faulted, pending, capacity, executors, busyExecutors, availableExecutors и games[] |
+| GET /games | Массив записей serverId, gameId, generation, workerId, pending, running, accepting |
+| GET /games/{id}/state | Поля записи игры и ships[]. Для неизвестной игры HTTP 404 |
+
+pending включает выполняемое. running означает активный квант. accepting учитывает общую квоту воркера и возможность приёма в момент наблюдения. Итог приёма определяет POST /commands. HTTP 429 означает переполнение, 503 — остановку или недоступность владельца. Журнал использует GET /ws/results с подпротоколом spacebattle.results.v1, сопоставляет по commandId и не повторяет команды после разрыва.
+
+Корабль содержит id, position и velocity (целочисленные массивы одинаковой ненулевой длины), direction и angularVelocity (целые значения в единицах angleDenominator), fuelLevel и fuelConsumption (целые неотрицательные). Свойства Game.Object — Position, Velocity, Angle, AngleVelocity, FuelLevel, FuelConsumption. С №53 согласован общий знаменатель направления и угловой скорости. За изменение топлива отвечает игровая команда.
+
+Снимок v1 содержит formatVersion, generation, games[].gameId/generation/state и routes по gameId. В state.objects тот же набор полей корабля. Для старых записей без углов и топлива значения по умолчанию равны нулю. После дренирования state.pendingCommands пуст. При импорте описания ожидающих команд должны соответствовать игре, поколению, фабрике и квоте, без resultChannelId. Они ставятся раньше нового HTTP-входа. Владелец worker-N должен существовать в конфигурации. Переносы №60 в этой ветке отсутствуют. При интеграции источником владельца должен стать действующий маршрут GameProxy.
+
+При восстановлении объекта formatVersion=1 поле angleDenominator задаёт общий положительный знаменатель для direction и angularVelocity. При отсутствии поля используется 360. В конфигурации сервера Direction и AngleVelocity задаются парами [значение, знаменатель], совместимыми с агрегатом. Замена воркера обновляет только прямые маршруты к прежнему экземпляру, сохраняя адреса через прокси.

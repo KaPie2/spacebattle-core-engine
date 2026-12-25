@@ -1,32 +1,30 @@
-# Текущая передача контекста
+# Передача контекста
 
-Дата: 12.12.2026. Ветка feature/game-executor-pool. База = fa5dccbc72793e737df40847bd0ea8556ff52959 (main). 12.12.2026 пользователь запросила публикацию обычного PR в main; commit и push для этой задачи разрешены, merge не запрошен.
+25.12.2026. Корень клона, feature/server-resilience от origin/main 27a1ca2d809d3dd10137c7bd6c4f0d773897f297.
 
-## Запрос и основание
+## Задача и границы
 
-Пользователь исправила выбранную базу: executor pool должен быть отдельной веткой от main, а не от feature/remote-game-transfer. Прежняя база b61c232 включала несданные зависимости №57/58. Ветка пересоздана от origin/main, перенесены только изменения новой архитектуры. Локальный main и удалённые ветки не менялись.
+Реализовать часть Олеси из плана демонстрации. Прочитаны AGENTS, карта, контекст и серверный навык из PR №60 (88a00c1). На входе чистая feature/server-recovery a609b42. Получены main и PR №60, создана новая локальная ветка в том же каталоге. По следующему запросу пользователя изменения собраны в один локальный коммит. Push, открытие PR и merge не выполнялись.
 
-Применён навык spacebattle-context. Предыдущий diff и все новые файлы сохранены в stash с сообщением executor pool before moving to main, а также в игнорируемом artifacts/executor-pool-before-main и patch рядом. Существовавшие ранее stash не удалялись. Не применять этот stash целиком к main: он содержит контекст другой базы.
+## Что изменилось
 
-## Текущее содержимое
+- Адаптированы части №58 для пула №59. [WorkerHost](../../SpaceBattle.Lib/Server/Runtime/WorkerHost.cs) отслеживает принятые сообщения до завершения и ждёт все старые потоки до замены.
+- [ServerRecoveryBootstrap](../../SpaceBattle.Server/Composition/ServerRecoveryBootstrap.cs) загружает проверенный JSON до допуска команд. Штатное завершение сохраняет состояние после drain и join.
+- [Контракт](../CONTRACTS.md) описывает поля корабля и маршруты наблюдения. Данные интерфейса публикует поток игры. Журнал и команды запуска в [README](../../README.md).
+- В коммит входят ядро, хост, тесты, wwwroot и документация. SHA сверить через git log -1 --oneline.
+- Принятые решения — ADR-023. [Результаты](../CURRENT_STATE.md) относятся только к этой ветке.
 
-- GameSlot: Empty/Ready/Running, поступления во время Running присоединяются после возврата кванта.
-- GameExecutorPool: фиксированные потоки, одна выдача на executor, события завершения диспетчеру.
-- GameScheduler/GameWorker: эксклюзивные выдачи, FIFO, параллельность разных игр. Синхронная композиция оставлена для прежних самостоятельных клиентов.
-- Runtime из main адаптирован к пулу; ExecutorsPerWorker передаётся из конфигурации в Program, default=1, appsettings=2. Общий pending по-прежнему включает все принятые незавершённые команды.
-- Штатный stop дренирует принятое и join-ит весь пул. Фатальный сбой прекращает диспетчеризацию и приём; StopAsync после join явно бросает AggregateException. Проверяется также ошибка, пришедшая после освобождения последнего pending, на возврате кванта.
-- В main НЕТ supervisor/recovery и межсерверной миграции: они НЕ перенесены из №57/58. Автоматической замены здесь нет, второй владелец не создаётся. После отдельного слияния №58 адаптировать supervisor к join всего старого пула; для №57 дождаться возврата кванта перед capture.
-- Новые GameExecutorTests и изменения scheduler/HTTP/WebSocket тестов. Связанные с отсутствующими recovery/transfer тесты остались в резервной копии и не включены в ветку.
-- SPEC, ADR-020, CONTRACTS, MAP, ROADMAP, README и server-contracts skill отражают именно базу main.
+## Проверки перед коммитом
 
-## Проверки и продолжение
+- dotnet test SpaceBattle.sln --configuration Release --filter "FullyQualifiedName~GameExecutorTests|FullyQualifiedName~HttpServerTests|FullyQualifiedName~WorkerSupervisorTests|FullyQualifiedName~ServerSnapshotBuilderTests" --no-restore -m:1 -p:UseSharedCompilation=false -v:q — exit 0, 53/53.
+- dotnet format SpaceBattle.sln --verify-no-changes --no-restore — exit 0.
+- dotnet build SpaceBattle.sln --configuration Release --no-restore -m:1 -p:UseSharedCompilation=false -v:q — exit 0.
+- dotnet test SpaceBattle.sln --configuration Release --no-restore -m:1 --collect "XPlat Code Coverage" --results-directory artifacts/resilience-final — exit 0, 252/252.
+- node --check SpaceBattle.Server/wwwroot/monitor.js — синтаксис проверен. В браузере проверены Move, обновление позиции и журнал на 127.0.0.1:5187. Остановка тестового процесса не подтверждена.
+- python scripts/check_harness.py и git diff --check — exit 0.
 
-Результаты этой базы записываются в [CURRENT_STATE](../CURRENT_STATE.md). Старые 213 тестов/покрытие относятся к b61c232 и не описывают нынешнюю ветку.
+## Следующая интеграция
 
-Перед публикацией повторно проверены origin/main и diff: база не изменилась, посторонних изменений нет. PR должен содержать только executor pool и его документацию. Слияние выполняет пользователь. Зависший Execute не прерывается и может задержать остановку; автоматически восстановить аварийную игру эта ветка не обещает.
-
-## Публикация
-
-12.12.2026 по запросу пользователя опубликован коммит реализации 728c788 и создан [PR №59](https://github.com/KaPie2/spacebattle-core-engine/pull/59): «Параллельное исполнение игр через ограниченный пул executor-ов». Head: feature/game-executor-pool, base: main, draft=false, state=open. Описание содержит результаты проверок, недостигнутый branch coverage и отсутствие зависимости от №57/58. Слияние не выполнялось. Следующий шаг — CI и ревью PR, без автоматического merge.
-
-CI №59 на b353b67 упал до сборки/тестов: WHITESPACE в GameWorker.cs, отступы else while. Добавлен явный блок else без изменения поведения; исправление предназначено для повторного CI.
+1. Сверить WorkerHost и GameServerRuntime с №60. Нужен единый источник назначения игр при переносе и аварии. Проверить перенос → замена → сохранение маршрута.
+2. Согласовать направление в градусах и ключи состояния с №53. Серверный Move текущей ветки не списывает топливо. Повторить проверку с полноценным агрегатом.
+3. Подключить журнал к общему интерфейсу. Два сервера и межсерверная миграция не входили в эту задачу.

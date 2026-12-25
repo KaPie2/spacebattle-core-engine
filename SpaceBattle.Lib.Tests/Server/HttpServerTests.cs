@@ -215,7 +215,6 @@ public sealed partial class HttpServerTests
         private RunningServer(GameServerOptions options, IGameCommandFactory? overrideFactory,
             Func<ICommand, Exception, ICommand>? overrideHandler)
         {
-            options.Validate();
             Action<string> log = message => _logs.Writer.TryWrite(message);
             _scopes = new GameScopeFactory(() =>
             {
@@ -223,9 +222,10 @@ public sealed partial class HttpServerTests
                 Ioc.Resolve<App.ICommand>("IoC.Register", "Logger.Log", (Func<object[], object>)(_ => log)).Execute();
             });
             var gameFactory = new ConfiguredGameFactory(_scopes, log);
-            _sessions = options.Games.Select(gameFactory.Create).ToArray();
             Func<ICommand, Exception, ICommand> handler = overrideHandler ??
                 ((command, error) => Ioc.Resolve<ICommand>("Exception.Handler", command, error));
+            var recovery = new ServerRecoveryBootstrap(options, gameFactory, _scopes, handler);
+            _sessions = recovery.CreateSessions();
             Runtime = new GameServerRuntime(options.WorkerCount, options.QueueCapacity,
                 TimeSpan.FromMilliseconds(options.QuantumMilliseconds), _sessions, _scopes, handler, options.ExecutorsPerWorker);
             Results = new ResultChannelRegistry(options.MaxResultConnections, options.ResultCapacity);
@@ -236,7 +236,8 @@ public sealed partial class HttpServerTests
                 overrideFactory ?? gameFactory.CreateCommandFactory(), Runtime,
                 new CommandResultTracking(Results, handler, error => log(error.ToString())));
             App = ServerApplication.Build(builder, Runtime, submissions, Results,
-                TimeSpan.FromMilliseconds(options.ResultSendTimeoutMilliseconds));
+                TimeSpan.FromMilliseconds(options.ResultSendTimeoutMilliseconds), () => recovery.SaveAfterStopAsync(Runtime));
+            App.MapState(Runtime, options, gameFactory);
         }
 
         public static async Task<RunningServer> Start(GameServerOptions options, IGameCommandFactory? factory = null,
@@ -269,8 +270,8 @@ public sealed partial class HttpServerTests
             try { await App.StopAsync().WaitAsync(Timeout); }
             finally
             {
-                await Runtime.DisposeAsync();
-                await App.DisposeAsync();
+                try { await Runtime.DisposeAsync(); }
+                finally { await App.DisposeAsync(); }
             }
         }
     }

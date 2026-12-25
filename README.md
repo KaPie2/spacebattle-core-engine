@@ -116,3 +116,22 @@ WS execution: {"gameId":"game-1","generation":0,"commandId":"...","status":"succ
 ```shell
 dotnet test SpaceBattle.sln --configuration Release --filter "FullyQualifiedName~HttpServerTests|FullyQualifiedName~CommandResultTests"
 ```
+
+## Восстановление и журнал команд
+
+Из корня в PowerShell выберите свободное имя файла. При успешной остановке сервер заменяет указанный файл.
+
+```powershell
+$snapshot = Join-Path $env:TEMP "spacebattle-$([guid]::NewGuid()).json"
+dotnet run --project SpaceBattle.Server --no-launch-profile -- --GameServer:SaveSnapshotPath "$snapshot"
+```
+
+Откройте [журнал](http://127.0.0.1:5080/monitor.html), отправьте Move в game-1 и сравните commandId у HTTP 202 и результата. Дождитесь позиции [1,2]. Завершите сервер через Ctrl+C и дождитесь выхода процесса. В том же окне выполните
+
+```powershell
+dotnet run --project SpaceBattle.Server --no-launch-profile -- --GameServer:RestoreSnapshotPath "$snapshot" --GameServer:SaveSnapshotPath "$snapshot"
+```
+
+Страница переподключится. Проверьте прежние позицию и топливо, отправьте Move и дождитесь [2,4]. Серверная Move в этой ветке меняет только позицию. Изменение топлива внутри игры и восстановление проверяет HttpServer_SavesAfterDrain_RestoresAndContinuesMovement. Пути сохранения и загрузки по умолчанию не заданы.
+
+Для демонстрации аварии без специальной сетевой команды выполните `dotnet test SpaceBattle.sln -c Release --filter FullyQualifiedName~FatalExecutorFailure_JoinsLiveLeaseBeforeReplacement`. [Контракты API и снимка](documentation/CONTRACTS.md).
