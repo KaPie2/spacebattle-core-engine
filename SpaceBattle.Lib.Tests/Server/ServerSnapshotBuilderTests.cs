@@ -19,6 +19,27 @@ public class ServerSnapshotBuilderTests : IDisposable
     }
 
     [Fact]
+    public void LegacyAngleDefaultsTo360_RejectsInvalidOrMixedUnits()
+    {
+        var item = JsonSerializer.Deserialize<GameObjectSnapshotDto>(
+            """{"id":"ship","position":[1],"velocity":[2],"direction":90,"angularVelocity":-1}""",
+            new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var values = item.ToProperties();
+        Assert.Equal(360, Assert.IsType<Angle>(values["Angle"]).Denominator);
+        Assert.Equal(360, Assert.IsType<Angle>(values["AngleVelocity"]).Denominator);
+        values["AngleVelocity"] = new Angle([1, 8]);
+        Assert.Throws<InvalidOperationException>(() => GameObjectSnapshotDto.Capture("ship", values));
+        var validator = new ServerSnapshotValidatorBuilder();
+        validator.BeginServer(1, 0);
+        validator.BeginGame("game", 0, "worker-1");
+        validator.AddObject(item with { AngleDenominator = 0 });
+        validator.EndGame();
+        validator.EndServer();
+        Assert.False(validator.IsValid);
+        Assert.Contains(validator.Errors, error => error.Contains("denominator"));
+    }
+
+    [Fact]
     public void SaveValidateRestoreAndContinueExecution_RoundTripsCleanly()
     {
         // 1. Поэтапно формируем JSON-снимок двух игр через DocumentBuilder
