@@ -7,6 +7,7 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IAsyncDis
     private readonly GameCommandRouter _router = new();
     private readonly Dictionary<string, ICommandReceiver> _receivers = new(StringComparer.Ordinal);
     private readonly WorkerHost[] _workers;
+    private readonly IReadOnlyDictionary<string, GameSession> _sessions;
     private readonly WorkerSupervisor _supervisor;
     private readonly CancellationTokenSource _monitorStop = new();
     private Task? _monitor;
@@ -36,6 +37,7 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IAsyncDis
         var workerIds = Enumerable.Range(0, workerCount).Select(index => $"worker-{index + 1}").ToArray();
         if (games.Any(game => game.WorkerId is not null && !workerIds.Contains(game.WorkerId)))
             throw new ArgumentException("Snapshot route does not match configured workers.", nameof(games));
+        _sessions = games.ToDictionary(game => game.Id, StringComparer.Ordinal);
         _workers = new WorkerHost[workerCount];
         _supervisor = new WorkerSupervisor(_router, new ReplacementFactory(this));
         for (int index = 0; index < workerCount; index++)
@@ -206,7 +208,7 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IAsyncDis
             int index = Array.FindIndex(runtime._workers, worker => worker.WorkerId == workerId);
             var previous = runtime._workers[index];
             if (previous.Generation >= 3) throw new InvalidOperationException("Worker recovery limit reached.");
-            var replacement = previous.CreateReplacement();
+            var replacement = previous.CreateReplacement(assignedGames.Select(id => runtime._sessions[id]).ToArray());
             foreach (var message in pendingCommands)
                 if (!replacement.TryEnqueue(message)) throw new InvalidOperationException("Recovery backlog exceeds capacity.");
             return replacement;

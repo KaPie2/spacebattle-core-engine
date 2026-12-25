@@ -23,8 +23,9 @@ public sealed class ConfiguredGameFactory
     public GameSession Create(GameOptions options)
     {
         var objects = options.Objects.ToDictionary(item => item.Id,
-            item => new GameObjectSnapshotDto(item.Id, item.Position, item.Velocity, item.Direction,
-                item.AngularVelocity, item.FuelLevel, item.FuelConsumption).ToProperties(), StringComparer.Ordinal);
+            item => new GameObjectSnapshotDto(item.Id, item.Position, item.Velocity, item.Direction?[0] ?? 0,
+                item.AngleVelocity?[0] ?? 0, item.FuelLevel ?? 0, item.FuelConsumption ?? 0,
+                item.Direction?[1] ?? 360).ToProperties(), StringComparer.Ordinal);
         var scope = _scopes.Create();
         Attach(options.Id, scope, objects);
         return new GameSession(options.Id, scope);

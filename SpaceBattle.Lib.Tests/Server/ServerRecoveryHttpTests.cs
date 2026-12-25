@@ -146,8 +146,8 @@ public sealed partial class HttpServerTests
             options.SaveSnapshotPath = path;
             options.ExecutorsPerWorker = 2;
             var ship = options.Games[0].Objects[0];
-            ship.Direction = 120;
-            ship.AngularVelocity = -2;
+            ship.Direction = [3, 8];
+            ship.AngleVelocity = [-2, 8];
             ship.FuelLevel = 42;
             ship.FuelConsumption = 3;
             await using (var first = await RunningServer.Start(options))
@@ -174,7 +174,8 @@ public sealed partial class HttpServerTests
             Assert.Equal(new[] { 1, 2 }, saved.Position);
             Assert.Equal(39, saved.FuelLevel);
             Assert.Equal(3, saved.FuelConsumption);
-            Assert.Equal(120, saved.Direction);
+            Assert.Equal(3, saved.Direction);
+            Assert.Equal(8, saved.AngleDenominator);
             Assert.Equal(-2, saved.AngularVelocity);
             using var next = await restored.Client.PostAsJsonAsync("/commands", Request(id: "after"));
             Assert.Equal(HttpStatusCode.Accepted, next.StatusCode);

@@ -151,6 +151,37 @@ public class WorkerSupervisorTests
         oldWorker.Verify(o => o.TryEnqueue(It.IsAny<GameCommandMessage>()), Times.Never);
     }
 
+    [Fact]
+    public void Recovery_UsesCurrentAssignments_AndPreservesMovedAndProxiedRoutes()
+    {
+        var router = new GameCommandRouter();
+        var old = new Mock<ISupervisedWorker>();
+        old.SetupGet(w => w.WorkerId).Returns("w");
+        old.SetupGet(w => w.IsFaulted).Returns(true);
+        old.SetupGet(w => w.AssignedGames).Returns(["moved", "stays"]);
+        old.Setup(w => w.DrainPendingCommands()).Returns([]);
+        var replacement = new Mock<ISupervisedWorker>();
+        replacement.SetupGet(w => w.AssignedGames).Returns(["stays"]);
+        var supervisor = new WorkerSupervisor(router, new DelegateWorkerFactory((_, ids, _) =>
+        {
+            Assert.Equal("stays", Assert.Single(ids));
+            return replacement.Object;
+        }));
+        var proxy = new Mock<IWorkerInbox>();
+        proxy.Setup(p => p.TryEnqueue(It.IsAny<GameCommandMessage>())).Returns(true);
+        router.SetRoute("stays", proxy.Object);
+        supervisor.RegisterWorker(old.Object);
+        var other = new Mock<IWorkerInbox>();
+        other.Setup(p => p.TryEnqueue(It.IsAny<GameCommandMessage>())).Returns(true);
+        router.SetRoute("moved", other.Object);
+        old.SetupGet(w => w.AssignedGames).Returns(["stays"]);
+        Assert.True(supervisor.TryRecoverFaultedWorker("w"));
+        Assert.Equal(CommandRoutingResult.Accepted, router.Route("stays", new EmptyCommand()));
+        Assert.Equal(CommandRoutingResult.Accepted, router.Route("moved", new EmptyCommand()));
+        proxy.Verify(p => p.TryEnqueue(It.IsAny<GameCommandMessage>()), Times.Once);
+        other.Verify(p => p.TryEnqueue(It.IsAny<GameCommandMessage>()), Times.Once);
+    }
+
     private sealed class DelegateWorkerFactory(
         Func<string, IReadOnlyList<string>, IReadOnlyList<GameCommandMessage>, ISupervisedWorker> create) : ISupervisedWorkerFactory
     {

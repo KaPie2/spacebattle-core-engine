@@ -161,6 +161,8 @@ public sealed class ServerSnapshotValidatorBuilder : IServerSnapshotBuilder
         var objectId = item.Id;
         var position = item.Position;
         var velocity = item.Velocity;
+        if (item.AngleDenominator <= 0)
+            _errors.Add($"Object '{objectId}' has an invalid angle denominator.");
         if (item.FuelLevel < 0 || item.FuelConsumption < 0)
             _errors.Add($"Object '{objectId}' has invalid fuel.");
         if (string.IsNullOrWhiteSpace(objectId))

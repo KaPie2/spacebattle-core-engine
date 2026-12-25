@@ -18,14 +18,15 @@ public sealed record GameObjectSnapshotDto(
     int Direction = 0,
     int AngularVelocity = 0,
     int FuelLevel = 0,
-    int FuelConsumption = 0)
+    int FuelConsumption = 0,
+    int AngleDenominator = 360)
 {
     public IDictionary<string, object> ToProperties() => new Dictionary<string, object>
     {
         ["Position"] = new NVector(Position),
         ["Velocity"] = new NVector(Velocity),
-        ["Angle"] = new Angle([Direction, 360]),
-        ["AngleVelocity"] = new Angle([AngularVelocity, 360]),
+        ["Angle"] = new Angle([Direction, AngleDenominator]),
+        ["AngleVelocity"] = new Angle([AngularVelocity, AngleDenominator]),
         ["FuelLevel"] = FuelLevel,
         ["FuelConsumption"] = FuelConsumption
     };
@@ -33,9 +34,13 @@ public sealed record GameObjectSnapshotDto(
     public static GameObjectSnapshotDto Capture(string id, IDictionary<string, object> values)
     {
         static int[] Copy(NVector vector) => Enumerable.Range(0, vector.Size).Select(i => vector[i]).ToArray();
+        var direction = (Angle)values["Angle"];
+        var rotation = (Angle)values["AngleVelocity"];
+        if (direction.Denominator <= 0 || direction.Denominator != rotation.Denominator)
+            throw new InvalidOperationException("Direction and angular velocity require the same positive denominator.");
         return new(id, Copy((NVector)values["Position"]), Copy((NVector)values["Velocity"]),
-            ((Angle)values["Angle"]).Degrees, ((Angle)values["AngleVelocity"]).Degrees,
-            (int)values["FuelLevel"], (int)values["FuelConsumption"]);
+            direction.Degrees, rotation.Degrees,
+            (int)values["FuelLevel"], (int)values["FuelConsumption"], direction.Denominator);
     }
 }
 

@@ -123,7 +123,7 @@ public sealed partial class GameServerRuntime
             }
         }
 
-        public WorkerHost CreateReplacement() => new(WorkerId, _capacity, _quantum, _games, _initialScope, _scopes, _handler, _executorCount, Generation + 1);
+        public WorkerHost CreateReplacement(GameSession[] assigned) => new(WorkerId, _capacity, _quantum, assigned, _initialScope, _scopes, _handler, _executorCount, Generation + 1);
 
         public void Start()
         {

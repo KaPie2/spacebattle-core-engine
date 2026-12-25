@@ -36,8 +36,8 @@ public sealed class ServerRecoveryBootstrap(GameServerOptions options, Configure
                     Id = obj.Id,
                     Position = obj.Position,
                     Velocity = obj.Velocity,
-                    Direction = obj.Direction,
-                    AngularVelocity = obj.AngularVelocity,
+                    Direction = [obj.Direction, obj.AngleDenominator],
+                    AngleVelocity = [obj.AngularVelocity, obj.AngleDenominator],
                     FuelLevel = obj.FuelLevel,
                     FuelConsumption = obj.FuelConsumption
                 }).ToList()

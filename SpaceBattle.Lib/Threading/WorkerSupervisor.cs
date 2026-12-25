@@ -50,7 +50,7 @@ public sealed class WorkerSupervisor
             _workers.Add(worker.WorkerId, worker);
             foreach (var gameId in worker.AssignedGames)
             {
-                _router.SetRoute(gameId, worker);
+                _router.RegisterIfAbsent(gameId, worker);
             }
         }
     }
@@ -90,7 +90,10 @@ public sealed class WorkerSupervisor
                 _recoveryPending.Add(workerId, restoreQueue);
             }
 
-            var replacement = _factory.CreateReplacement(current.WorkerId, current.AssignedGames, restoreQueue);
+            var assigned = current.AssignedGames;
+            if (restoreQueue.Any(message => !assigned.Contains(message.GameId)))
+                throw new InvalidOperationException("Recovery backlog includes a game owned by a different worker.");
+            var replacement = _factory.CreateReplacement(current.WorkerId, assigned, restoreQueue);
             try { replacement.Start(); }
             catch
             {
@@ -102,7 +105,7 @@ public sealed class WorkerSupervisor
             _recoveryPending.Remove(workerId);
             foreach (var gameId in replacement.AssignedGames)
             {
-                _router.SetRoute(gameId, replacement);
+                _router.ReplaceIfOwned(gameId, current, replacement);
             }
 
             return true;
