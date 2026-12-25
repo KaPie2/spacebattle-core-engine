@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SpaceBattle · Журнал команд</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:980px;padding:5vw 20px;background:#0d1523;color:#eaf1ff;font:16px/1.5 system-ui}
+header,form,.line{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header,.line{justify-content:space-between}
+header{color:#8eebd4;letter-spacing:.08em}
+h1{font-size:clamp(28px,5vw,46px);margin:32px 0 16px}
+section{padding:24px;border:1px solid #34455a;border-radius:16px;background:#142134}
+select,button{padding:11px 16px;border:1px solid #50627a;border-radius:8px;font:inherit;color:inherit;background:#0d1523}
+button{color:#0d1523;background:#86ecd2;font-weight:650;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}
+label,small,#load,time{color:#adc0d9}
+ol{list-style:none;padding:0}
+li{padding:14px 0;border-top:1px solid #34455a;overflow-wrap:anywhere}
+small{display:block;font:13px monospace;margin-top:6px}
+[data-kind=bad]{color:#ffaf98}
+[data-kind=good]{color:#86ecd2}
+</style>
+<header><strong>◈ SPACEBATTLE</strong><span id="connection" role="status">Подключение…</span></header>
+<h1>Журнал команд</h1>
+<section>
+<form>
+<label>Игра <select id="games"></select></label>
+<label>Корабль <select id="ships"></select></label>
+<button disabled>Отправить Move</button>
+</form>
+<p id="state" aria-live="polite"></p>
+<div id="load"></div>
+</section>
+<h2>События</h2>
+<p id="empty">Здесь появятся ответы HTTP и результаты WebSocket.</p>
+<ol aria-live="polite"></ol>
+<script type="module" src="monitor.js"></script>
+</html>

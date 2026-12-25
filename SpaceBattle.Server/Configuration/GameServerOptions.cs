@@ -2,6 +2,9 @@ namespace SpaceBattle.Server;
 
 public sealed class GameServerOptions
 {
+    public string ServerId { get; set; } = "server-1";
+    public string? RestoreSnapshotPath { get; set; }
+    public string? SaveSnapshotPath { get; set; }
     public int WorkerCount { get; set; } = 2;
     public int ExecutorsPerWorker { get; set; } = 1;
     public int QueueCapacity { get; set; } = 128;
@@ -13,6 +16,7 @@ public sealed class GameServerOptions
 
     public void Validate()
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(ServerId);
         if (WorkerCount <= 0 || ExecutorsPerWorker <= 0 || QueueCapacity <= 0 || QuantumMilliseconds <= 0)
             throw new ArgumentException("WorkerCount, ExecutorsPerWorker, QueueCapacity and QuantumMilliseconds must be positive.");
         if (MaxResultConnections <= 0 || ResultCapacity <= 0 || ResultSendTimeoutMilliseconds <= 0)
@@ -25,6 +29,7 @@ public sealed class GameServerOptions
         {
             if (game.Objects is null || game.Objects.Any(item => item is null ||
                 string.IsNullOrWhiteSpace(item.Id) || item.Position is null || item.Velocity is null ||
+                item.FuelLevel < 0 || item.FuelConsumption < 0 ||
                 item.Position.Length == 0 || item.Position.Length != item.Velocity.Length) ||
                 game.Objects.Select(item => item.Id).Distinct(StringComparer.Ordinal).Count() != game.Objects.Count)
                 throw new ArgumentException($"Game '{game.Id}' needs unique objects with matching vector dimensions.");
@@ -44,4 +49,8 @@ public sealed class MovingObjectOptions
     public string Id { get; set; } = "";
     public int[] Position { get; set; } = [];
     public int[] Velocity { get; set; } = [];
+    public int Direction { get; set; }
+    public int AngularVelocity { get; set; }
+    public int FuelLevel { get; set; }
+    public int FuelConsumption { get; set; }
 }
