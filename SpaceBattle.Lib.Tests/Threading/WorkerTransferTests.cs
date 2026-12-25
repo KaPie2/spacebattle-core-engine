@@ -32,6 +32,27 @@ public sealed class WorkerTransferTests
         Assert.Single(runtime.Workers(), worker => worker.Games.Any(game => game.GameId == id));
 
     [Fact]
+    public async Task StoppedRoutes_RestoreTheOwnerAfterTransfer()
+    {
+        await using var first = Create();
+        Assert.Throws<InvalidOperationException>(() => first.StoppedRoutes());
+        Assert.Equal(TransferResult.Transferred, await first.TransferAsync("A", "worker-2").WaitAsync(Limit));
+        await first.StopAsync().WaitAsync(Limit);
+        var routes = first.StoppedRoutes();
+        Assert.Equal("worker-2", routes["A"]);
+        var scopes = new GameScopeFactory(() => { });
+        GameServerRuntime Restore(string owner) => new(2, 4, TimeSpan.FromTicks(1),
+            [new("A", scopes.Create()) { WorkerId = owner }], scopes, (_, error) => throw error);
+        Assert.Throws<ArgumentException>(() => Restore("worker-3"));
+        await using var neverStarted = Restore(routes["A"]);
+        await neverStarted.StopAsync().WaitAsync(Limit);
+        Assert.Throws<InvalidOperationException>(() => neverStarted.StoppedRoutes());
+        await using var second = Restore(routes["A"]);
+        second.Start();
+        Assert.Equal("worker-2", Owner(second, "A").WorkerId);
+    }
+
+    [Fact]
     public async Task Balance_RechecksLeaseTargetManualMoveAndShutdownAfterSampling()
     {
         await using var runtime = Create(executors: 1);

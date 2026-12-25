@@ -21,6 +21,17 @@ public sealed partial class GameServerRuntime
     public const int DefaultLateCommandCapacity = 32;
     private readonly int _lateCommandCapacity;
     private readonly Dictionary<string, GameProxy> _routes = new(StringComparer.Ordinal);
+    private Dictionary<string, string>? _stoppedRoutes;
+
+    public IReadOnlyDictionary<string, string> StoppedRoutes()
+    {
+        lock (_lifecycle)
+        {
+            if (_stoppedRoutes is null || _shutdown?.IsCompletedSuccessfully != true)
+                throw new InvalidOperationException("Routes require successful shutdown after startup.");
+            return new Dictionary<string, string>(_stoppedRoutes, StringComparer.Ordinal);
+        }
+    }
     private readonly Dictionary<string, TaskCompletionSource<TransferResult>> _transfers = new(StringComparer.Ordinal);
 
     public IReadOnlyList<WorkerStatus> Workers()
