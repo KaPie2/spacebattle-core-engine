@@ -1,39 +1,92 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="ru">
+<head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SpaceBattle · Журнал команд</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SpaceBattle · Игра</title>
 <style>
+:root{--bg:#060b16;--panel:#0c1526;--surface:#040812;--border:#233552;--control-border:#3b5275;--text:#eef4ff;--muted:#97aecb;--accent:#7cf2d4;--accent-2:#60a5fa;--bad:#ff9e8a}
 *{box-sizing:border-box}
-body{margin:0 auto;max-width:980px;padding:5vw 20px;background:#0d1523;color:#eaf1ff;font:16px/1.5 system-ui}
-header,form,.line{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+body{margin:0 auto;max-width:1200px;padding:clamp(14px,2.5vw,28px) 18px;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,sans-serif}
+header,.topbar,.line,.hud-stats{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 header,.line{justify-content:space-between}
-header{color:#8eebd4;letter-spacing:.08em}
-h1{font-size:clamp(28px,5vw,46px);margin:32px 0 16px}
-section{padding:24px;border:1px solid #34455a;border-radius:16px;background:#142134}
-select,button{padding:11px 16px;border:1px solid #50627a;border-radius:8px;font:inherit;color:inherit;background:#0d1523}
-button{color:#0d1523;background:#86ecd2;font-weight:650;cursor:pointer}
-button:disabled{opacity:.5;cursor:default}
-label,small,#load,time{color:#adc0d9}
-ol{list-style:none;padding:0}
-li{padding:14px 0;border-top:1px solid #34455a;overflow-wrap:anywhere}
-small{display:block;font:13px monospace;margin-top:6px}
-[data-kind=bad]{color:#ffaf98}
-[data-kind=good]{color:#86ecd2}
+header{margin-bottom:14px}
+.brand{display:flex;align-items:center;gap:10px;color:var(--accent);font-weight:700;letter-spacing:.1em}
+h1{font-size:18px;margin:0;color:var(--text);letter-spacing:normal;font-weight:650}
+.status-pill{font-size:13px;color:var(--muted)}
+.arena-grid{display:grid;grid-template-columns:minmax(0,1fr) 310px;gap:16px;align-items:stretch}
+@media (max-width:920px){.arena-grid{grid-template-columns:1fr}}
+.stage-card,.log-card{background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:14px}
+.stage-card{display:flex;flex-direction:column;gap:12px}
+.topbar{justify-content:space-between}
+.controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+label{display:inline-flex;align-items:center;gap:7px;font-size:14px;color:var(--muted)}
+select,button{min-block-size:38px;padding:6px 12px;border:1px solid var(--control-border);border-radius:8px;font:inherit;color:var(--text);background:var(--surface)}
+button{background:var(--accent);border-color:var(--accent);color:#06101a;font-weight:650;cursor:pointer}
+button.secondary{background:transparent;color:var(--text);border-color:var(--control-border)}
+button:disabled{opacity:.45;cursor:default}
+:where(select,button):focus-visible{outline:3px solid var(--accent-2);outline-offset:2px}
+.space-viewport{position:relative;border:1px solid var(--border);border-radius:12px;background:radial-gradient(circle at 50% 45%,#0f1e38 0%,var(--surface) 100%);overflow:hidden}
+svg#field{display:block;width:100%;height:auto;aspect-ratio:16/10;touch-action:manipulation}
+.ship-hit{cursor:pointer}
+.hud{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--border);font-size:14px}
+.hud-stats{gap:16px}
+.hud-item{display:inline-flex;align-items:center;gap:6px;color:var(--muted)}
+.hud-item strong{color:var(--text);font-weight:600}
+progress{inline-size:74px;block-size:8px;accent-color:var(--accent)}
+progress.low{accent-color:var(--bad)}
+.low-badge{color:var(--bad);font-weight:650}
+.log-card{display:flex;flex-direction:column;gap:10px}
+.log-card h2{font-size:15px;margin:0;color:var(--muted);font-weight:600}
+.meta-line{font-size:12px;color:var(--muted);margin:0}
+ol{list-style:none;padding:0;margin:0;flex:1;max-block-size:460px;overflow-y:auto;scrollbar-gutter:stable}
+li{padding:10px 0;border-top:1px solid var(--border);font-size:13px;overflow-wrap:anywhere}
+small,time{color:var(--muted)}
+small{display:block;font:11px monospace;margin-top:4px;opacity:.85}
+[data-kind=bad]{color:var(--bad)}
+[data-kind=good]{color:var(--accent)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
-<header><strong>◈ SPACEBATTLE</strong><span id="connection" role="status">Подключение…</span></header>
-<h1>Журнал команд</h1>
-<section>
-<form>
-<label>Игра <select id="games"></select></label>
-<label>Корабль <select id="ships"></select></label>
-<button disabled>Отправить Move</button>
-</form>
-<p id="state" aria-live="polite"></p>
-<div id="load"></div>
-</section>
-<h2>События</h2>
-<p id="empty">Здесь появятся ответы HTTP и результаты WebSocket.</p>
-<ol aria-live="polite"></ol>
+</head>
+<body>
+<header>
+  <div class="brand"><span>◈ SPACEBATTLE</span><h1>Игровая арена</h1></div>
+  <span id="connection" class="status-pill" role="status">Подключение…</span>
+</header>
+
+<main class="arena-grid">
+  <section class="stage-card" aria-label="Игровое поле">
+    <form id="command-form" class="topbar">
+      <div class="controls">
+        <label for="games">Игра <select id="games"></select></label>
+        <label for="ships">Корабль <select id="ships"></select></label>
+      </div>
+      <div class="controls">
+        <button id="move-btn" type="submit" disabled>Лететь (Move)</button>
+        <button id="rotate-btn" type="button" class="secondary" disabled>Повернуть (Rotate)</button>
+      </div>
+    </form>
+
+    <div class="space-viewport">
+      <svg id="field" viewBox="0 0 640 400" role="img" aria-labelledby="field-title state">
+        <title id="field-title">Космическое поле боя: положение, курс, вектор полёта и топливо кораблей</title>
+      </svg>
+    </div>
+
+    <div id="hud" class="hud" aria-live="polite">
+      <p id="state" class="meta-line">Ожидание данных корабля…</p>
+      <div id="hud-metrics" class="hud-stats"></div>
+    </div>
+  </section>
+
+  <aside class="log-card" aria-labelledby="events-heading">
+    <h2 id="events-heading">Ход боя</h2>
+    <p id="load" class="meta-line">Ожидание сервера…</p>
+    <p id="empty" class="meta-line">Отправь команду кораблю, чтобы увидеть ход игры.</p>
+    <ol aria-live="polite"></ol>
+  </aside>
+</main>
+
 <script type="module" src="monitor.js"></script>
+</body>
 </html>
