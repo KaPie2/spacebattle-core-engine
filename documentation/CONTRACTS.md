@@ -164,3 +164,13 @@ GameServerRuntime.Phase и поле `phase` каждого воркера в GET
 Секция `GameServer:Balancing` включает фоновую службу при Enabled=true. IntervalMilliseconds, RequiredSamples и CooldownSeconds должны быть положительными. Значения и сценарий проверки приведены в [README](../README.md). За паузой после попытки следует новая серия замеров. Операторские HTTP-маршруты включаются отдельно.
 
 Для передачи маршрутов между запусками GameSession.WorkerId задаёт известного владельца. Без него применяется распределение по порядку. StoppedRoutes() возвращает копию назначений после успешного запуска, завершения переносов и остановки. Во время работы актуальные назначения доступны через Workers().
+
+Runtime всегда использует пул, GameWorker без пула сохраняет синхронную композицию. Остановка закрывает приём и ожидает все потоки. Фатальная ошибка кванта прекращает диспетчеризацию и приём; StopAsync после join бросает AggregateException, не объявляя остаток выполненным. В этой базе нет автоматической замены и переноса: они остаются в отдельных PR. Зависший Execute может не дать shutdown завершиться.
+
+## Агрегат Ship, списание топлива и транзакции (PR №53)
+
+- `Ship` реализует `IMovingObject`, `IRotatingObject` и `IFuelable`.
+- `ShipSnapshot` (сериализуемый формат для снимков и UI): `shipId` (`string`), `position` (`int[]`), `velocity` (`int[]`), `direction` (`int[]` `[Degrees, Denominator]`), `angleVelocity` (`int[]?` `[Degrees, Denominator]`), `fuelLevel` (`int`), `fuelConsumption` (`int`).
+- Необязательные поля `MovingObjectOptions`: `Direction`, `AngleVelocity`, `FuelLevel`, `FuelConsumption` (по умолчанию угол `[0, 360]`, топливо `0`, расход `0`).
+- В игровом scope `ConfiguredGameFactory` регистрируются `Transaction.Manager`, `Commands.BurnFuel`, `Ship.Create`, `Ship.Move`, `Ship.Rotate`, `Ship.CreateSnapshot`, `Ship.FromSnapshot`, `Ship.ToJson`, `Ship.FromJson`, `Game.Object`, `Game.Ship`, а `Commands.MoveCommand` и `Commands.RotateCommand` делегируют к `Ship.Move` и `Ship.Rotate`.
+- `MoveShipCommand` выполняет движение и однократное списание `FuelConsumption` внутри транзакции `ITransactionManager`: доменные события (`PositionChangedEvent`, `FuelBurnedEvent`) публикуются только после успешного `Commit()`, а при нехватке топлива или иной ошибке выполняется `Rollback()` без изменения состояния и без публикации событий.

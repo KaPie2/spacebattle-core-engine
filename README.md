@@ -31,7 +31,7 @@ dotnet test SpaceBattle.sln --configuration Release --collect "XPlat Code Covera
 
 | Каталог | Назначение |
 | --- | --- |
-| [SpaceBattle.Lib](SpaceBattle.Lib) | Команды, геометрия, кодогенерация, коллизии, IoC, потоки и прикладные серверные контракты |
+| [SpaceBattle.Lib](SpaceBattle.Lib) | Команды, геометрия, кодогенерация, коллизии, IoC, потоки, агрегат `Ship`, транзакции и прикладные серверные контракты |
 | [SpaceBattle.Lib.Tests](SpaceBattle.Lib.Tests) | Модульные и интеграционные тесты; каталоги соответствуют подсистемам |
 | [SpaceBattle.Server](SpaceBattle.Server) | ASP.NET Core хост, POST /commands и WebSocket /ws/results |
 | [Common](Common) | Внешний учебный runtime IoC/scopes |
