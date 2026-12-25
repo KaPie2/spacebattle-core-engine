@@ -79,7 +79,7 @@ curl -i -H "Content-Type: application/json" --data-binary "@SpaceBattle.Server/r
 | `400` | Неверный запрос, неподдерживаемая команда или аргументы; ошибочный JSON отклоняется HTTP-слоем. |
 | `404` | Игра не найдена. |
 | `409` | `generation` не совпадает с конфигурацией игры или указанный канал результата недоступен. |
-| `429` | Достигнут лимит принятых команд воркера или результатов канала. |
+| `429` | Заполнена очередь воркера, буфер команд при переносе или канал результатов. |
 | `503` | Приём остановлен. После завершения HTTP-хоста соединение уже недоступно. |
 
 Путь выполнения: `CommandEndpoint` → сервис из №54 → `GameServerRuntime` → `GameCommandRouter` → `GameWorker` → `ScheduledGame`. Фабрика проверяет аргументы на входе, а игровая команда и адаптер разрешаются через IoC только при исполнении внутри игрового скоупа. Демонстрационная модель использует словари и существующий `MoveCommand`; интеграция агрегата из №53 выполняется отдельно.
@@ -116,3 +116,53 @@ WS execution: {"gameId":"game-1","generation":0,"commandId":"...","status":"succ
 ```shell
 dotnet test SpaceBattle.sln --configuration Release --filter "FullyQualifiedName~HttpServerTests|FullyQualifiedName~CommandResultTests"
 ```
+
+## Автоматическая балансировка между воркерами
+
+В [appsettings.json](SpaceBattle.Server/appsettings.json) включена секция `GameServer.Balancing`. Раз в секунду сервер проверяет, есть ли воркер, у которого все исполнители заняты и ещё одна игра ждёт. Если у другого воркера есть свободный исполнитель и место для всех команд этой игры, сервер может передать ему ожидающую игру. Выполняемая команда продолжает работу на прежнем воркере.
+
+| Параметр | Значение в демо | Назначение |
+| --- | --- | --- |
+| `Enabled` | `true` | Включает фоновую проверку независимо от ключа оператора |
+| `IntervalMilliseconds` | 1000 | Интервал замеров в миллисекундах |
+| `RequiredSamples` | 3 | Сколько замеров подряд должны указывать на ту же пару воркеров |
+| `CooldownSeconds` | 30 | Общая пауза после попытки, затем серия замеров начинается заново |
+
+В штатном демо две игры и по два исполнителя у каждого воркера. Даже если обе игры окажутся вместе, исполнителей хватит. Для воспроизводимого показа запустите из корня проекта
+
+```powershell
+dotnet test SpaceBattle.sln -c Release --filter "FullyQualifiedName~AutoBalance_MovesWaitingGame"
+```
+
+Тест поднимает HTTP-сервер с двумя воркерами, одним исполнителем на каждом и тремя играми. У первого воркера `game-1` занимает исполнителя, а `game-3` получает команду. Тест проверяет, что второй воркер успевает выполнить её до освобождения первого. Запрос на перенос не отправляется. Успешный перенос виден в журнале по записи `Balanced game`.
+
+Для режима только с ручным управлением задайте `$env:GameServer__Balancing__Enabled = 'false'` перед запуском. Без секции настроек фоновая проверка выключена.
+
+## Ручной перенос игры между воркерами одного сервера
+
+Во время переноса новые команды ждут у прокси игры. `GameServer.LateCommandCapacity` ограничивает этот буфер для одной игры (по умолчанию 32 команды). Они также входят в общую квоту исходного воркера. При исчерпании любого лимита `POST /commands` возвращает HTTP 429 с причиной `QueueFull`. Другие игры могут использовать оставшуюся квоту.
+
+Служебные маршруты выключены по умолчанию. Для локального показа откройте два терминала PowerShell из корня проекта. Введите одинаковый временный ключ оператора длиной от 32 символов в обоих терминалах. Не храните его в клиентском коде. За пределами loopback передавайте ключ только по HTTPS.
+
+Первый терминал запускает сервер с двумя воркерами из штатной конфигурации.
+
+```powershell
+$env:WorkerControl__Key = Read-Host 'Временный ключ оператора'
+dotnet run --project SpaceBattle.Server --configuration Release --no-launch-profile
+```
+
+Во втором терминале проверьте назначение игр, выполните движение, перенесите игру и повторите движение.
+
+```powershell
+$server = 'http://127.0.0.1:5080'
+$headers = @{ 'X-Worker-Key' = (Read-Host 'Временный ключ оператора') }
+Invoke-RestMethod "$server/internal/workers" -Headers $headers | ConvertTo-Json -Depth 5
+$move = Get-Content -Raw SpaceBattle.Server/requests/move.json | ConvertFrom-Json
+Invoke-RestMethod "$server/commands" -Method Post -ContentType application/json -Body ($move | ConvertTo-Json)
+Invoke-RestMethod "$server/internal/games/game-1/transfer-worker" -Method Post -Headers $headers -ContentType application/json -Body '{"targetWorkerId":"worker-2"}'
+Invoke-RestMethod "$server/internal/workers" -Headers $headers | ConvertTo-Json -Depth 5
+$move.commandId = 'move-after-transfer'
+Invoke-RestMethod "$server/commands" -Method Post -ContentType application/json -Body ($move | ConvertTo-Json)
+```
+
+Ожидается ответ `Transferred`. Игра `game-1` исчезнет из списка `worker-1` и появится рядом с `game-2` у `worker-2`. В журнале сервера позиция первого корабля последовательно изменится на [1,2] и [2,4]. HTTP 202 подтверждает только приём движения. Для обратного переноса укажите `worker-1`. При ответе 429 игра остаётся у исходного владельца. Разрыв связи не отменяет начатый перенос, поэтому перед повтором проверьте список воркеров.

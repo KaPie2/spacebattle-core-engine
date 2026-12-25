@@ -81,11 +81,13 @@ flowchart LR
 | --- | --- | --- | --- |
 | GameWorker._inbox | Команды доставки/управления для разных игр | Внешние producer через TryEnqueue; worker читает | BlockingCollection может быть bounded; TryAdd не ждёт место |
 | ScheduledGame._commands | Игровые команды одной игры | После передачи worker только её владелец | Queue без лимита; внешний параллельный Receive недопустим |
-| GameScheduler._readyGames + _queuedGames | Ссылки на готовые игры, без дублей по ссылке | Только worker | Round-robin; не хранит копии команд |
+| GameScheduler._readyGames и _slots | Готовые слоты и их состояния | Только диспетчер | Round-robin, снятие готового слота при переносе |
 
 Отдельно `ResultChannel` хранит неизменяемые результаты, не игровые команды. Лимит включает зарезервированные будущие результаты, очередь и текущую отправку. Воркеры публикуют через TryWrite, один async sender читает; переполнение отклоняет новый HTTP-запрос до принятия команды. Этот лимит не заменяет квоту runtime.
 
-`GameProxy._pendingCommands` и `_forwarding` относятся к отдельному PR №52; в этой базе их нет. Их наличие само по себе не дефект. Не удалять очередь по названию без анализа владения, доставки и тестов.
+При переносе [GameProxy](../SpaceBattle.Lib/Server/Runtime/WorkerTransfers.cs) сохраняет поздние команды в Moving.Late в пределах квоты источника. Старый receiver продолжает использовать тот же прокси. [WorkerEndpoints](../SpaceBattle.Server/Http/WorkerEndpoints.cs) предоставляет оператору просмотр воркеров и ручной перенос. GameWorker.TryRequestRelease и GameScheduler.Release снимают игру на границе кванта. См. [проверки владения](../SpaceBattle.Lib.Tests/Threading/WorkerTransferTests.cs) и [сквозные тесты](../SpaceBattle.Lib.Tests/Server/WorkerTransferHttpTests.cs).
+
+[WorkerBalancingService](../SpaceBattle.Server/Hosting/WorkerBalancingService.cs) передаёт снимки в [WorkerBalancer и SpareExecutorStrategy](../SpaceBattle.Lib/Server/Runtime/WorkerBalancing.cs). GameServerRuntime.TryBalanceAsync проверяет предложение перед общей передачей через GameProxy. [Тесты стратегии](../SpaceBattle.Lib.Tests/Threading/WorkerBalancingTests.cs) используют управляемое время.
 
 ## Радиус изменения
 
@@ -109,7 +111,7 @@ flowchart LR
 
 - Вход и запуск: [Program](../SpaceBattle.Server/Program.cs), [CommandEndpoint](../SpaceBattle.Server/Http/CommandEndpoint.cs), [инструкция запуска](../README.md).
 - Сборка и конфигурация: [ServerApplication](../SpaceBattle.Server/Hosting/ServerApplication.cs), [ConfiguredGameFactory](../SpaceBattle.Server/Composition/ConfiguredGameFactory.cs), [GameServerOptions](../SpaceBattle.Server/Configuration/GameServerOptions.cs).
-- Владение и остановка: [GameServerRuntime](../SpaceBattle.Lib/Server/Runtime/GameServerRuntime.cs), [GameServerLifetime](../SpaceBattle.Server/Hosting/GameServerLifetime.cs).
+- [GameServerLifetime](../SpaceBattle.Server/Hosting/GameServerLifetime.cs) запускает и останавливает [GameServerRuntime](../SpaceBattle.Lib/Server/Runtime/GameServerRuntime.cs). Переходы [WorkerHost](../SpaceBattle.Lib/Server/Runtime/WorkerHost.cs) проверяются в [WorkerLifecycleTests](../SpaceBattle.Lib.Tests/Threading/WorkerLifecycleTests.cs).
 - Проверка сети, scopes, перегрузки и завершения: [HttpServerTests](../SpaceBattle.Lib.Tests/Server/HttpServerTests.cs).
 
 - Результаты: [ResultChannelRegistry](../SpaceBattle.Server/Results/ResultChannelRegistry.cs) владеет каналами, [ResultChannel](../SpaceBattle.Server/Results/ResultChannel.cs) — резервами/буфером, [ResultWebSocketSession](../SpaceBattle.Server/Results/ResultWebSocketSession.cs) — sender/receiver и их завершением. [WebSocketServerTests](../SpaceBattle.Lib.Tests/Server/WebSocketServerTests.cs) расширяет partial-класс HttpServerTests и использует тот же тестовый хост.
