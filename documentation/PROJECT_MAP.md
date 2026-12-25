@@ -131,3 +131,9 @@ flowchart LR
 ## Совместная проверка задач 1–3
 
 [WorkerSupervision](../SpaceBattle.Lib/Server/Runtime/WorkerSupervision.cs) связывает надзор с текущими назначениями [WorkerTransfers](../SpaceBattle.Lib/Server/Runtime/WorkerTransfers.cs). [ConfiguredGameFactory](../SpaceBattle.Server/Composition/ConfiguredGameFactory.cs) подключает Ship в новом и восстановленном scope. [TransferRecoveryTests](../SpaceBattle.Lib.Tests/Server/TransferRecoveryTests.cs) проверяют обе стороны переноса, сбой и JSON.
+
+## П4. Межсерверный перенос
+
+- [ServerTransfers](../SpaceBattle.Lib/Server/Runtime/ServerTransfers.cs) отвечает за паузу, снятие назначения и установку сессии. [Координатор](../SpaceBattle.Lib/Server/Migration/RemoteMigrationCoordinator.cs) применяет подтверждение и результат сверки.
+- [ServerMigrationService](../SpaceBattle.Server/Migration/ServerMigrationService.cs) связывает состояние Ship с локальными маршрутами и решениями получателя. [Внутренние маршруты](../SpaceBattle.Server/Migration/MigrationEndpoints.cs) и [HTTP-клиент](../SpaceBattle.Server/Migration/HttpMigrationTransport.cs) подключаются в Program.
+- [ServerExportTests](../SpaceBattle.Lib.Tests/Server/ServerExportTests.cs) проверяют балансировку, supervisor и снимок. [RemoteTransferProcessTests](../SpaceBattle.Lib.Tests/Server/RemoteTransferProcessTests.cs) запускают процессы и моделируют потерю подтверждения.
