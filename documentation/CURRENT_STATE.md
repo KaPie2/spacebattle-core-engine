@@ -142,5 +142,5 @@ feature/game-executor-pool пересоздана от origin/main fa5dccbc72793
 
 - dotnet test SpaceBattle.sln -c Release --no-restore --filter FullyQualifiedName~TransferRecovery — 5/5.
 - После исправления форматирования теста ShipServerIntegrationTests команды dotnet format SpaceBattle.sln --no-restore --verify-no-changes и dotnet build SpaceBattle.sln -c Release --no-restore вернули 0. Предупреждений сборки нет.
-- dotnet test SpaceBattle.sln -c Release --no-build --collect "XPlat Code Coverage" --results-directory artifacts/final-demo/coverage — 319/319, пропущено 0. Покрыто 2725/2793 строк и 1138/1239 ветвей. Отчёт локальный.
+- dotnet test SpaceBattle.sln -c Release --no-build --collect "XPlat Code Coverage" --results-directory artifacts/final-demo/coverage — 320/320 на 3b43dfe, пропущено 0. Покрыто 2730/2793 строк и 1142/1239 ветвей. Отчёт локальный.
 - python -B scripts/check_harness.py и git diff --check прошли. Сетевой перенос между процессами и интерфейс двух серверов не проверялись.
