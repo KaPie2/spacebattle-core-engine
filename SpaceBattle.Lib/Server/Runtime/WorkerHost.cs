@@ -27,7 +27,7 @@ public sealed partial class GameServerRuntime
         public GameWorker Dispatcher { get; }
         public int Pending => Volatile.Read(ref _pending);
 
-        public WorkerHost(string id, int capacity, int gameCount, IReadOnlyDictionary<string, ScheduledGame> games,
+        public WorkerHost(string id, int capacity, IReadOnlyDictionary<string, ScheduledGame> games,
             object initialScope, Func<ICommand, Exception, ICommand> exceptionHandler, int executorCount,
             Action<WorkerHost, Exception> onFailure, GameServerRuntime runtime, int generation)
         {
@@ -37,8 +37,8 @@ public sealed partial class GameServerRuntime
             Capacity = capacity;
             ExecutorCount = executorCount;
             _onFailure = onFailure;
-            // Each game may have one control message in addition to the worker's command quota.
-            _inbox = new BlockingCollection<ICommand>((int)Math.Min(int.MaxValue, (long)capacity + gameCount));
+            // Reserve controls independently of the changing number of games.
+            _inbox = new BlockingCollection<ICommand>((int)Math.Min(int.MaxValue, (long)capacity + runtime._controlCapacity));
             _executors = new GameExecutorPool(executorCount);
             Dispatcher = new GameWorker(_inbox, games, exceptionHandler, executors: _executors);
             _thread = new GameThread(_inbox, exceptionHandler, initialScope)

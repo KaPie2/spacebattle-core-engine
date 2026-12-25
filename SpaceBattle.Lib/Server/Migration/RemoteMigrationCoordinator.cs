@@ -1,0 +1,58 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+
+namespace SpaceBattle.Lib.Server;
+
+public sealed class RemoteMigrationCoordinator(IMigrationSourceGameHost source, IRemoteMigrationTransport transport)
+{
+    private sealed class Operation(MigrationResult result)
+    {
+        public MigrationResult Result = result;
+        public readonly SemaphoreSlim Gate = new(1, 1);
+    }
+
+    private readonly ConcurrentDictionary<string, Operation> _operations = new();
+
+    public async Task<MigrationResult> TransferAsync(string gameId, string target, CancellationToken token)
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var package = await source.PrepareExportAsync(gameId, target, id, token);
+        var operation = new Operation(MigrationResult.FromAck(package, null));
+        await operation.Gate.WaitAsync();
+        _operations[id] = operation;
+        try
+        {
+            var ack = await transport.SendMigrationAsync(package, token);
+            return Apply(operation, MigrationResult.FromAck(package, ack));
+        }
+        catch (Exception error) when (IsUncertain(error)) { return operation.Result; }
+        finally { operation.Gate.Release(); }
+    }
+
+    public async Task<MigrationResult> ReconcileAsync(string id, CancellationToken token)
+    {
+        var operation = _operations[id];
+        await operation.Gate.WaitAsync(token);
+        try
+        {
+            var result = operation.Result;
+            if (result.Status != MigrationStatus.Indeterminate) return result;
+            var status = await transport.QueryStatusAsync(result.TargetServerId, id, token);
+            return Apply(operation, result.Reconcile(status));
+        }
+        catch (Exception error) when (IsUncertain(error)) { return operation.Result; }
+        finally { operation.Gate.Release(); }
+    }
+
+    private static bool IsUncertain(Exception error) =>
+        error is OperationCanceledException or TimeoutException or IOException or HttpRequestException or JsonException;
+
+    private MigrationResult Apply(Operation operation, MigrationResult result)
+    {
+        if (result.Status == MigrationStatus.Completed)
+            source.FinalizeExportWithProxy(result.GameId, result.TargetServerId, result.OperationId);
+        else if (result.Status == MigrationStatus.Rejected)
+            source.ResumeExportedGame(result.GameId, result.OperationId);
+        return operation.Result = result;
+    }
+}
