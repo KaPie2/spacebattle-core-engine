@@ -4,6 +4,9 @@ namespace SpaceBattle.Server;
 
 public sealed class GameServerOptions
 {
+    public string ServerId { get; set; } = "server-1";
+    public string? RestoreSnapshotPath { get; set; }
+    public string? SaveSnapshotPath { get; set; }
     public int WorkerCount { get; set; } = 2;
     public int ExecutorsPerWorker { get; set; } = 1;
     public int QueueCapacity { get; set; } = 128;
@@ -17,6 +20,8 @@ public sealed class GameServerOptions
     public void Validate()
     {
         if (LateCommandCapacity <= 0) throw new ArgumentException("LateCommandCapacity must be positive.");
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(ServerId);
         if (WorkerCount <= 0 || ExecutorsPerWorker <= 0 || QueueCapacity <= 0 || QuantumMilliseconds <= 0)
             throw new ArgumentException("WorkerCount, ExecutorsPerWorker, QueueCapacity and QuantumMilliseconds must be positive.");
         if (MaxResultConnections <= 0 || ResultCapacity <= 0 || ResultSendTimeoutMilliseconds <= 0)

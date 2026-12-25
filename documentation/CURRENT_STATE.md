@@ -129,3 +129,18 @@ feature/game-executor-pool пересоздана от origin/main fa5dccbc72793
 Локальная ветка feature/game-lifecycle поверх 5432605. После исправления форматирования 68 целевых тестов прошли, проверка формата и сборка Release без restore завершились с exit 0.
 
 `dotnet test SpaceBattle.sln -c Release --no-build --no-restore --collect "XPlat Code Coverage" --results-directory artifacts/worker-state` — exit 0, 260 успешно без пропусков. Отчёт 6b37d1b0-c827-48f6-99d0-66fe1bb656c0, покрыто 1743/1791 строк и 723/795 ветвей. Проверены остановка до запуска, параллельные вызовы StopAsync, отказ повторного запуска после сбоя, фатальная ошибка при живом исполнителе и при передаче игры. Замена воркера и снимок v2 в этом прогоне не участвовали.
+
+## 25.12.2026 · feature/server-resilience на 27a1ca2
+
+Незакоммиченные изменения. .NET SDK 8.0.400. Целевые 53/53, format verify и Release build с --no-restore прошли. При перекомпиляции есть CS9057 из-за версии анализаторов. Полный XPlat Release — 252 passed, 0 failed, 0 skipped. В coverage.cobertura.xml запуска aa415183-8522-4ad3-b0c8-3e71bc41169e указаны line-rate 0.9762 (2057/2107) и branch-rate 0.9099 (839/922). Это локальный результат.
+
+На локальном сервере в браузере /monitor.html показал для game-1 HTTP 202 и успешный WS-результат с одним commandId, затем [1,2] вместо [0,0]. Топливо осталось 100. Тест восстановления отдельно меняет запас с 42 до 39 внутри игрового scope, проверяет сохранённые поля и следующий Move до [2,4]. При аварии проверено ожидание второго активного исполнителя. Интеграция с переносом №60 и агрегатом №53 не проверялась.
+
+## 25.12.2026 · совместная проверка задач 1–3
+
+Общая сборка integration/final-demo объединяет локальные изменения №53, №60 и №61. Тесты TransferRecovery проверяют продолжение движения с топливом 100 → 90 → 80, поворот 1/8 → 3/8 → 5/8 и владельца worker-2 после перезапуска. Проверены сбои прежнего и нового владельца после переноса, а также обе стороны во время передачи с двумя поздними командами.
+
+- dotnet test SpaceBattle.sln -c Release --no-restore --filter FullyQualifiedName~TransferRecovery — 5/5.
+- После исправления форматирования теста ShipServerIntegrationTests команды dotnet format SpaceBattle.sln --no-restore --verify-no-changes и dotnet build SpaceBattle.sln -c Release --no-restore вернули 0. Предупреждений сборки нет.
+- dotnet test SpaceBattle.sln -c Release --no-build --collect "XPlat Code Coverage" --results-directory artifacts/final-demo/coverage — 319/319, пропущено 0. Покрыто 2725/2793 строк и 1138/1239 ветвей. Отчёт локальный.
+- python -B scripts/check_harness.py и git diff --check прошли. Сетевой перенос между процессами и интерфейс двух серверов не проверялись.

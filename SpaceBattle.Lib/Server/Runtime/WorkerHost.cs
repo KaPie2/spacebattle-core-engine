@@ -8,7 +8,7 @@ public enum LifecyclePhase { Created, Running, Stopping, Stopped, Faulted }
 
 public sealed partial class GameServerRuntime
 {
-    private sealed class WorkerHost
+    private sealed partial class WorkerHost : ISupervisedWorker
     {
         private readonly BlockingCollection<ICommand> _inbox;
         private readonly GameThread _thread;
@@ -29,9 +29,11 @@ public sealed partial class GameServerRuntime
 
         public WorkerHost(string id, int capacity, int gameCount, IReadOnlyDictionary<string, ScheduledGame> games,
             object initialScope, Func<ICommand, Exception, ICommand> exceptionHandler, int executorCount,
-            Action<WorkerHost, Exception> onFailure)
+            Action<WorkerHost, Exception> onFailure, GameServerRuntime runtime, int generation)
         {
             Id = id;
+            _runtime = runtime;
+            Generation = generation;
             Capacity = capacity;
             ExecutorCount = executorCount;
             _onFailure = onFailure;
@@ -41,7 +43,13 @@ public sealed partial class GameServerRuntime
             Dispatcher = new GameWorker(_inbox, games, exceptionHandler, executors: _executors);
             _thread = new GameThread(_inbox, exceptionHandler, initialScope)
             {
-                OnFailure = error => _onFailure(this, error)
+                OnFailure = error =>
+                {
+                    _onFailure(this, error);
+                    // The coordinator cannot join the pool while holding the admission lock.
+                    _executors.StopAndJoin();
+                    _state = new Faulted(Failure ?? error, joined: true);
+                }
             };
             _thread.SetStrategy(Iterate);
         }
@@ -72,10 +80,12 @@ public sealed partial class GameServerRuntime
         // Never join under the runtime lock. A final command or failure callback can still need it.
         public void JoinAndDispose()
         {
+            if (_disposed) return;
+            _disposed = true;
             _thread.JoinIfStarted();
             _executors.Dispose();
             while (Dispatcher.TryTakeCompletion(out var completion))
-                if (completion.Error is not null) _onFailure(this, completion.Error);
+                if (completion.Error is not null && Failure is null) _onFailure(this, completion.Error);
             _inbox.Dispose();
         }
 
@@ -125,8 +135,9 @@ public sealed partial class GameServerRuntime
 
         private sealed class Stopped() : State(LifecyclePhase.Stopped);
 
-        private sealed class Faulted(Exception error) : State(LifecyclePhase.Faulted)
+        private sealed class Faulted(Exception error, bool joined = false) : State(LifecyclePhase.Faulted)
         {
+            public bool JoinedPool => joined;
             public override Exception Failure => error;
             public override State Joined() => this;
         }

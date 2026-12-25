@@ -133,9 +133,9 @@ GameServerRuntime принимает необязательные аргумен
 
 GameScheduler.TryLease переводит Ready в Running; Complete вызывается диспетчером после GameExecutorPool.Completion. Поступления во время Running остаются в GameSlot и после возврата добавляются в хвост очереди. Непустая игра возвращается в Ready, пустая в Empty. Сетевой контракт и ICommand.Execute не меняются. Полная квота WorkerHost включает inbox, ожидающие и выполняемые команды; занятость всех executor-ов сама по себе не отказ, исчерпание backlog возвращает прежний 429.
 
-GameServerRuntime.Phase и поле `phase` каждого воркера в GET /internal/workers принимают значения Created, Running, Stopping, Stopped и Faulted. RunningWorkerCount считает только Running. Повторный Start в Running безопасен. После начала остановки или фатального сбоя Start отклоняется. Все вызовы StopAsync разделяют одну задачу. Пока завершается штатный перенос, сервер уже закрывает приём, а диспетчеры ещё могут работать в Running.
+GameServerRuntime.Phase и поле `phase` каждого воркера в GET /internal/workers принимают значения Created, Running, Stopping, Stopped и Faulted. RunningWorkerCount считает только Running. Повторный Start в Running безопасен. После начала остановки или перехода сервера в Faulted вызов Start отклоняется. Все вызовы StopAsync разделяют одну задачу. Пока завершается штатный перенос, сервер уже закрывает приём, а диспетчеры ещё могут работать в Running.
 
-Фатальный сбой закрывает приём и прерывает незавершённые переносы. Диспетчер источника прерванного переноса получает немедленный запрос остановки. Неисполненный остаток остаётся в Pending и приводит к Faulted. Остальные исправные воркеры завершают принятую работу. После присоединения потоков StopAsync сообщает AggregateException. При Faulted у игры ещё может быть выданный квант. Зависший Execute не прерывается. Автоматическая замена воркера остаётся отдельной задачей.
+При фатальном сбое приём закрывается для игр пострадавшего воркера. До завершения всех его исполнителей игра остаётся за ним. Незавершённый перенос при сбое источника или цели возвращает Stopped. Замена исполняет неначатый остаток текущих игр. При отключении или исчерпании замен сервер закрывает приём и сообщает ошибку остановки.
 
 ## Ручной перенос внутри процесса (ADR-021)
 
@@ -165,7 +165,7 @@ GameServerRuntime.Phase и поле `phase` каждого воркера в GET
 
 Для передачи маршрутов между запусками GameSession.WorkerId задаёт известного владельца. Без него применяется распределение по порядку. StoppedRoutes() возвращает копию назначений после успешного запуска, завершения переносов и остановки. Во время работы актуальные назначения доступны через Workers().
 
-Runtime всегда использует пул, GameWorker без пула сохраняет синхронную композицию. Остановка закрывает приём и ожидает все потоки. Фатальная ошибка кванта прекращает диспетчеризацию и приём; StopAsync после join бросает AggregateException, не объявляя остаток выполненным. В этой базе нет автоматической замены и переноса: они остаются в отдельных PR. Зависший Execute может не дать shutdown завершиться.
+Runtime использует пул. Нулевой maxWorkerReplacements отключает восстановление, тогда фатальный сбой закрывает приём на сервере. По умолчанию разрешены три замены каждого воркера. Зависший Execute удерживает владение до завершения.
 
 ## Агрегат Ship, списание топлива и транзакции (PR №53)
 
@@ -174,3 +174,21 @@ Runtime всегда использует пул, GameWorker без пула с�
 - Необязательные поля `MovingObjectOptions`: `Direction`, `AngleVelocity`, `FuelLevel`, `FuelConsumption` (по умолчанию угол `[0, 360]`, топливо `0`, расход `0`).
 - В игровом scope `ConfiguredGameFactory` регистрируются `Transaction.Manager`, `Commands.BurnFuel`, `Ship.Create`, `Ship.Move`, `Ship.Rotate`, `Ship.CreateSnapshot`, `Ship.FromSnapshot`, `Ship.ToJson`, `Ship.FromJson`, `Game.Object`, `Game.Ship`, а `Commands.MoveCommand` и `Commands.RotateCommand` делегируют к `Ship.Move` и `Ship.Rotate`.
 - `MoveShipCommand` выполняет движение и однократное списание `FuelConsumption` внутри транзакции `ITransactionManager`: доменные события (`PositionChangedEvent`, `FuelBurnedEvent`) публикуются только после успешного `Commit()`, а при нехватке топлива или иной ошибке выполняется `Rollback()` без изменения состояния и без публикации событий.
+
+## Состояние и восстановление (ADR-023, 25.12.2026)
+
+Договорённость ветки feature/server-resilience для совместной интеграции. GET доступны без операторского ключа на демонстрационном сервере. Настройте разные GameServer:ServerId для разных процессов.
+
+| Маршрут | JSON |
+| --- | --- |
+| GET /workers | serverId, pending, capacity, busyExecutors, availableExecutors и workers[]. У воркера есть workerId, generation (число замен), faulted, pending, capacity, executors, busyExecutors, availableExecutors и games[] |
+| GET /games | Массив записей serverId, gameId, generation, workerId, pending, running, accepting |
+| GET /games/{id}/state | Поля записи игры и ships[]. Для неизвестной игры HTTP 404 |
+
+pending включает выполняемое. running означает активный квант. accepting учитывает общую квоту воркера и возможность приёма в момент наблюдения. Итог приёма определяет POST /commands. HTTP 429 означает переполнение, 503 — остановку или недоступность владельца. Журнал использует GET /ws/results с подпротоколом spacebattle.results.v1, сопоставляет по commandId и не повторяет команды после разрыва.
+
+Корабль содержит id, position и velocity (целочисленные массивы одинаковой ненулевой длины), direction и angularVelocity (целые значения в единицах angleDenominator), fuelLevel и fuelConsumption (целые неотрицательные). Свойства Game.Object — Position, Velocity, Angle, AngleVelocity, FuelLevel, FuelConsumption. Снимок и экран используют Ship.CreateSnapshot(). За изменение топлива отвечает игровая команда.
+
+Снимок v1 содержит formatVersion, generation, games[].gameId/generation/state и routes по gameId. В state.objects тот же набор полей корабля. Для старых записей без углов и топлива значения по умолчанию равны нулю. После дренирования state.pendingCommands пуст. При импорте описания ожидающих команд должны соответствовать игре, поколению, фабрике и квоте, без resultChannelId. Они ставятся раньше нового HTTP-входа. Владелец worker-N должен существовать в конфигурации. Владелец определяется по GameProxy после возврата квантов и завершения всех переносов.
+
+При восстановлении объекта formatVersion=1 поле angleDenominator задаёт общий положительный знаменатель для direction и angularVelocity. При отсутствии поля используется 360. В конфигурации сервера Direction и AngleVelocity задаются парами [значение, знаменатель], совместимыми с агрегатом. Замена воркера обновляет только прямые маршруты к прежнему экземпляру, сохраняя адреса через прокси.

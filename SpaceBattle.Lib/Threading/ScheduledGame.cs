@@ -28,6 +28,14 @@ public sealed class ScheduledGame : IScheduledGame, ICommandReceiver
 
     public bool HasWork => _commands.Count > 0;
 
+    // Only before attaching to a worker, or after its thread has been joined.
+    public IReadOnlyList<ICommand> DrainPendingCommands()
+    {
+        var commands = _commands.ToArray();
+        _commands.Clear();
+        return commands;
+    }
+
     public void Receive(ICommand command)
     {
         ArgumentNullException.ThrowIfNull(command);

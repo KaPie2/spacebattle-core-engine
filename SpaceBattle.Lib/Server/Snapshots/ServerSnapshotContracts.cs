@@ -1,0 +1,63 @@
+namespace SpaceBattle.Lib.Server;
+
+/// <summary>Поэтапный строитель состояния сервера из снимка (результат не включается в интерфейс).</summary>
+public interface IServerSnapshotBuilder
+{
+    void BeginServer(int formatVersion, long generation);
+    void BeginGame(string gameId, long generation, string workerId);
+    void AddObject(GameObjectSnapshotDto item);
+    void AddPendingCommand(CommandRequestDto command);
+    void EndGame();
+    void EndServer();
+}
+
+public sealed record GameObjectSnapshotDto(
+    string Id,
+    int[] Position,
+    int[] Velocity,
+    int Direction = 0,
+    int AngularVelocity = 0,
+    int FuelLevel = 0,
+    int FuelConsumption = 0,
+    int AngleDenominator = 360)
+{
+    public IDictionary<string, object> ToProperties() => new Dictionary<string, object>
+    {
+        ["Position"] = new NVector(Position),
+        ["Velocity"] = new NVector(Velocity),
+        ["Angle"] = new Angle([Direction, AngleDenominator]),
+        ["AngleVelocity"] = new Angle([AngularVelocity, AngleDenominator]),
+        ["FuelLevel"] = FuelLevel,
+        ["FuelConsumption"] = FuelConsumption
+    };
+
+    public static GameObjectSnapshotDto Capture(string id, IDictionary<string, object> values)
+    {
+        static int[] Copy(NVector vector) => Enumerable.Range(0, vector.Size).Select(i => vector[i]).ToArray();
+        var direction = (Angle)values["Angle"];
+        var rotation = (Angle)values["AngleVelocity"];
+        if (direction.Denominator <= 0 || direction.Denominator != rotation.Denominator)
+            throw new InvalidOperationException("Direction and angular velocity require the same positive denominator.");
+        return new(id, Copy((NVector)values["Position"]), Copy((NVector)values["Velocity"]),
+            direction.Degrees, rotation.Degrees,
+            (int)values["FuelLevel"], (int)values["FuelConsumption"], direction.Denominator);
+    }
+}
+
+public sealed record GameStateSnapshotDto(
+    IReadOnlyList<GameObjectSnapshotDto> Objects,
+    IReadOnlyList<CommandRequestDto>? PendingCommands = null);
+
+public sealed record RestoredGame(
+    string GameId,
+    long Generation,
+    string WorkerId,
+    object Scope,
+    IReadOnlyDictionary<string, IDictionary<string, object>> Objects,
+    ScheduledGame ScheduledGame);
+
+public sealed record RestoredServerState(
+    int FormatVersion,
+    long Generation,
+    IReadOnlyDictionary<string, RestoredGame> Games,
+    IReadOnlyDictionary<string, string> Routes);

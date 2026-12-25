@@ -89,38 +89,80 @@ public sealed partial class GameServerRuntime
     }
 
     // One stable address per game. Route changes and admission use the same lock.
-    private sealed class GameProxy(GameServerRuntime server, string id, ScheduledGame game,
+    private sealed class GameProxy(GameServerRuntime server, GameSession session,
         WorkerHost source, Func<ICommand, Exception, ICommand> handler) : IWorkerInbox
     {
         private IRouteState _state = new Assigned();
-        public string Id => id;
+        private ScheduledGame _game = source.Dispatcher.RegisteredGame(session.Id);
+        public string Id => session.Id;
         public WorkerHost Owner { get; private set; } = source;
-        public int Pending { get; private set; }
+        // One FIFO ledger per game follows its proxy, including late arrivals during transfer.
+        private readonly Queue<GameCommandMessage> _unfinished = new();
+        public IEnumerable<GameCommandMessage> Unfinished => _unfinished;
+        public int Pending => _unfinished.Count;
+        public bool CanReceive => Owner.Phase is LifecyclePhase.Created or LifecyclePhase.Running
+            && Owner.Pending < Owner.Capacity && _state.HasRoom;
+
+        public void Rebind(WorkerHost replacement)
+        {
+            Owner = replacement;
+            _game = replacement.Dispatcher.RegisteredGame(Id);
+        }
+
+        public GameCommandMessage Track(GameCommandMessage message) =>
+            message with { Command = new PendingCommand(this, message.Command) };
 
         public bool TryEnqueue(GameCommandMessage message)
         {
-            if (Owner.Pending >= Owner.Capacity) return false;
-            var tracked = new PendingCommand(message.Command, handler, Completed);
-            if (!_state.Deliver(this, message with { Command = tracked })) return false;
+            if (!CanReceive || !_state.Deliver(this, Track(message))) return false;
             Owner.Charge(1);
-            Pending++;
+            _unfinished.Enqueue(message);
             return true;
         }
 
-        private void Completed()
+        private sealed class PendingCommand(GameProxy route, ICommand command) : ICommand
+        {
+            public void Execute() => route.Execute(command);
+        }
+
+        private void Execute(ICommand command)
         {
             lock (server._lifecycle)
+                if (Owner.IsFaulted) return;
+            try { CommandExecution.Execute(command, handler); }
+            finally
             {
-                Pending--;
-                Owner.Charge(-1);
+                try { session.Publish?.Invoke(Id); }
+                finally
+                {
+                    lock (server._lifecycle)
+                    {
+                        _unfinished.Dequeue();
+                        Owner.Charge(-1);
+                    }
+                }
             }
         }
 
         public Task<TransferResult> Transfer(WorkerHost target, bool allowRunning) =>
-            _state.Transfer(this, target, allowRunning);
+            Owner.IsFaulted || target.IsFaulted ? Task.FromResult(TransferResult.Stopped)
+                : _state.Transfer(this, target, allowRunning);
+
+        public void WorkerFailed(WorkerHost failed)
+        {
+            if (_state is not Moving moving) return;
+            if (Owner == failed)
+            {
+                _state = new Assigned();
+                server._transfers.Remove(Id, out var transfer);
+                transfer!.SetResult(TransferResult.Stopped);
+            }
+            else if (moving.OfferedTo == failed) RollBack(moving, TransferResult.Stopped);
+        }
 
         private interface IRouteState
         {
+            bool HasRoom => true;
             bool Deliver(GameProxy route, GameCommandMessage message);
             Task<TransferResult> Transfer(GameProxy route, WorkerHost target, bool allowRunning);
         }
@@ -139,6 +181,8 @@ public sealed partial class GameServerRuntime
 
         private sealed class Moving(int capacity) : IRouteState
         {
+            public WorkerHost? OfferedTo { get; set; }
+            public bool HasRoom => Late.Count < capacity;
             public Queue<ICommand> Late { get; } = new();
 
             public bool Deliver(GameProxy route, GameCommandMessage message)
@@ -156,10 +200,10 @@ public sealed partial class GameServerRuntime
         {
             var moving = new Moving(server._lateCommandCapacity);
             // Admission and Offer both take _lifecycle, so neither can pass this marker before Moving is set.
-            if (!Owner.Dispatcher.TryRequestRelease(id, allowRunning, () => Offer(target, moving)))
+            if (!Owner.Dispatcher.TryRequestRelease(Id, allowRunning, () => Offer(target, moving)))
                 return Task.FromResult(TransferResult.InProgress);
             var completion = new TaskCompletionSource<TransferResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-            server._transfers.Add(id, completion);
+            server._transfers.Add(Id, completion);
             _state = moving;
             return completion.Task;
         }
@@ -168,8 +212,14 @@ public sealed partial class GameServerRuntime
         {
             lock (server._lifecycle)
             {
-                if (!server._transfers.ContainsKey(id)) return;
-                target.Dispatcher.Post(id, () => Accept(target, moving));
+                if (_state != moving || !server._transfers.ContainsKey(Id)) return;
+                if (target.IsFaulted)
+                {
+                    RollBack(moving, TransferResult.Stopped);
+                    return;
+                }
+                moving.OfferedTo = target;
+                target.Dispatcher.Post(Id, () => Accept(target, moving));
             }
         }
 
@@ -177,35 +227,41 @@ public sealed partial class GameServerRuntime
         {
             lock (server._lifecycle)
             {
-                if (!server._transfers.ContainsKey(id)) return;
+                if (_state != moving || !server._transfers.ContainsKey(Id)) return;
                 // Recheck on the destination dispatcher: late messages can increase the required quota.
                 if (target.Capacity - target.Pending < Math.Max(1, Pending))
                 {
-                    Owner.Dispatcher.Post(id, () => Restore(moving));
+                    RollBack(moving, TransferResult.TargetFull);
                     return;
                 }
                 Install(target, moving, TransferResult.Transferred);
             }
         }
 
-        private void Restore(Moving moving)
+        private void RollBack(Moving moving, TransferResult reason)
+        {
+            moving.OfferedTo = null;
+            Owner.Dispatcher.Post(Id, () => Restore(moving, reason));
+        }
+
+        private void Restore(Moving moving, TransferResult reason)
         {
             lock (server._lifecycle)
             {
-                if (server._transfers.ContainsKey(id)) Install(Owner, moving, TransferResult.TargetFull);
+                if (_state == moving && server._transfers.ContainsKey(Id)) Install(Owner, moving, reason);
             }
         }
 
         private void Install(WorkerHost destination, Moving moving, TransferResult result)
         {
             // The old lease has returned. This dispatcher alone can access the game now.
-            while (moving.Late.TryDequeue(out var command)) game.Receive(command);
-            destination.Dispatcher.Attach(id, game);
+            while (moving.Late.TryDequeue(out var command)) _game.Receive(command);
+            destination.Dispatcher.Attach(Id, _game);
             Owner.Charge(-Pending);
             destination.Charge(Pending);
             Owner = destination;
             _state = new Assigned();
-            server._transfers.Remove(id, out var completion);
+            server._transfers.Remove(Id, out var completion);
             completion!.SetResult(result);
         }
     }

@@ -136,6 +136,31 @@ public sealed class GameExecutorTests
     }
 
     [Fact]
+    public async Task Runtime_RejectsInvalidAssignments_AndSnapshotsOnlyAfterSuccessfulRun()
+    {
+        var scopes = new GameScopeFactory(() => { });
+        GameServerRuntime Runtime(params GameSession[] games) =>
+            new(1, 1, TimeSpan.FromTicks(1), games, scopes, Fatal);
+        var game = new GameSession("g", scopes.Create());
+        Assert.Throws<ArgumentException>(() => Runtime(game, game));
+        Assert.Throws<ArgumentException>(() => Runtime(game with { Scope = null! }));
+        Assert.Throws<ArgumentException>(() => Runtime(game with { Id = " " }));
+        Assert.Throws<ArgumentException>(() => Runtime(game with { WorkerId = "worker-2" }));
+        await using var stopped = Runtime(game);
+        await stopped.StopAsync().WaitAsync(Timeout);
+        Assert.Throws<InvalidOperationException>(stopped.Start);
+        Assert.Throws<InvalidOperationException>(() => stopped.StoppedRoutes());
+
+        await using var runtime = Runtime(game);
+        runtime.Start();
+        runtime.Start();
+        Assert.Equal(1, runtime.RunningWorkerCount);
+        await runtime.StopAsync().WaitAsync(Timeout);
+        Assert.Throws<InvalidOperationException>(runtime.Start);
+        Assert.Equal("worker-1", runtime.StoppedRoutes()["g"]);
+    }
+
+    [Fact]
     public async Task Runtime_BacklogIncludesRunningAndBufferedCommands_StopClosesAdmissionAndJoins()
     {
         using var release = new ManualResetEventSlim();
@@ -166,7 +191,7 @@ public sealed class GameExecutorTests
     }
 
     [Fact]
-    public async Task FatalExecutorFailure_StopsWithoutCreatingAnotherOwner_AndJoinsLiveLease()
+    public async Task FatalExecutorFailure_JoinsLiveLeaseBeforeReplacement_ThenDrainsBacklog()
     {
         using var release = new ManualResetEventSlim();
         using var entered = new ManualResetEventSlim();
@@ -194,14 +219,21 @@ public sealed class GameExecutorTests
             a.Receive(new Command(() => { if (Volatile.Read(ref activeA) != 0) overlap++; completed++; }));
             b.Receive(new Command(() => throw new InvalidOperationException("boom")));
             Assert.True(crashed.Wait(Timeout));
+            Assert.True(SpinWait.SpinUntil(() => runtime.Observe().Single().Faulted, Timeout));
+            Assert.Equal(0, runtime.RecoveredWorkerCount);
+            Assert.Equal(1, runtime.Observe().Single().BusyExecutors);
+            Assert.Equal(0, runtime.Observe().Single().AvailableExecutors);
+            Assert.Equal(SubmissionReasons.ServerStopped,
+                Assert.Throws<InvalidOperationException>(() => a.Receive(new Command(() => completed++))).Message);
             // Closing/draining must remain pending while a owns a live lease.
             var stopping = runtime.StopAsync();
             Assert.False(stopping.IsCompleted);
 
             release.Set();
-            await Assert.ThrowsAsync<AggregateException>(() => stopping.WaitAsync(Timeout));
+            await stopping.WaitAsync(Timeout);
+            Assert.Equal(1, runtime.RecoveredWorkerCount);
             Assert.Equal(0, overlap);
-            Assert.InRange(completed, 0, 1);
+            Assert.Equal(1, completed);
             Assert.Equal(0, runtime.RunningWorkerCount);
         }
         finally

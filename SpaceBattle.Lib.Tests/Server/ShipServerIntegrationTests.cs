@@ -161,9 +161,12 @@ public sealed class ShipServerIntegrationTests
         var factory = new ConfiguredGameFactory(scopes, _ => { });
         var state = new Dictionary<string, object>
         {
-            ["Position"] = new NVector(1, 2), ["Velocity"] = new NVector(1, 2),
-            ["Angle"] = new Angle([3, 8]), ["AngleVelocity"] = new Angle([2, 8]),
-            ["FuelLevel"] = 90, ["FuelConsumption"] = 10
+            ["Position"] = new NVector(1, 2),
+            ["Velocity"] = new NVector(1, 2),
+            ["Angle"] = new Angle([3, 8]),
+            ["AngleVelocity"] = new Angle([2, 8]),
+            ["FuelLevel"] = 90,
+            ["FuelConsumption"] = 10
         };
         scopes.Execute(scope, new ActionCommand(() => Ioc.Resolve<App.ICommand>("IoC.Register", "Game.Object",
             (Func<object[], object>)(_ => state)).Execute()));

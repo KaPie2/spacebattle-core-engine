@@ -11,6 +11,7 @@ public sealed class ConfiguredGameFactory
 {
     private readonly IGameScopeFactory _scopes;
     private readonly Action<string> _log;
+    private readonly Dictionary<string, IReadOnlyDictionary<string, IDictionary<string, object>>> _objects = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HashSet<string>> _objectIds = new(StringComparer.Ordinal);
 
     public ConfiguredGameFactory(IGameScopeFactory scopes, Action<string> log)
@@ -54,6 +55,8 @@ public sealed class ConfiguredGameFactory
                 direction, (int)values["FuelLevel"], (int)values["FuelConsumption"], rotation));
         }
         _objectIds.Add(gameId, objects.Keys.ToHashSet(StringComparer.Ordinal));
+        _objects.Add(gameId, objects);
+        Publish(gameId);
         _scopes.Execute(scope, new CallbackCommand(() =>
         {
             new RegisterAdapterCommand<IMovingObject>().Execute();
@@ -79,6 +82,44 @@ public sealed class ConfiguredGameFactory
             Ioc.Resolve<App.ICommand>("IoC.Register", "Game.Ship",
                 (Func<object[], object>)(args => objects[(string)args[0]]["Ship"])).Execute();
         }));
+    }
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, JsonElement> _published = new();
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    // Called during setup or by the exclusive executor, never from a GET handler.
+    public void Publish(string id)
+    {
+        var ships = _objects[id].Select(pair => CaptureShip(pair.Value)).ToArray();
+        _published[id] = JsonSerializer.SerializeToElement(ships, JsonOptions);
+    }
+
+    private static GameObjectSnapshotDto CaptureShip(IDictionary<string, object> values)
+    {
+        var ship = ((Ship)values["Ship"]).CreateSnapshot();
+        var velocity = ship.AngleVelocity!;
+        if (ship.Direction[1] != velocity[1])
+            throw new InvalidOperationException("Incompatible angle units.");
+        return new(ship.ShipId, ship.Position, ship.Velocity, ship.Direction[0], velocity[0],
+            ship.FuelLevel, ship.FuelConsumption, ship.Direction[1]);
+    }
+
+    public JsonElement ReadShips(string id) => _published[id];
+
+    public ServerSnapshotDto CaptureStopped(IReadOnlyList<GameOptions> games,
+        IReadOnlyDictionary<string, string> routes, long generation)
+    {
+        var builder = new ServerSnapshotDocumentBuilder();
+        builder.BeginServer(ServerSnapshotReader.SupportedFormatVersion, generation);
+        foreach (var game in games)
+        {
+            builder.BeginGame(game.Id, game.Generation, routes[game.Id]);
+            foreach (var (id, values) in _objects[game.Id])
+                builder.AddObject(CaptureShip(values));
+            builder.EndGame();
+        }
+        builder.EndServer();
+        return builder.Build();
     }
 
     public IGameCommandFactory CreateCommandFactory() => new RegisteredGameCommandFactory(
