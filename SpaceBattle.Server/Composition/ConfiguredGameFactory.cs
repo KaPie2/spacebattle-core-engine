@@ -6,7 +6,7 @@ using ICommand = SpaceBattle.Lib.ICommand;
 
 namespace SpaceBattle.Server;
 
-/// <summary>Creates configured game sessions and the allowed network command factories.</summary>
+/// <summary>Creates configured game sessions with Ship aggregates and allowed network command factories.</summary>
 public sealed class ConfiguredGameFactory
 {
     private readonly IGameScopeFactory _scopes;
@@ -21,18 +21,46 @@ public sealed class ConfiguredGameFactory
 
     public GameSession Create(GameOptions options)
     {
-        var objects = options.Objects.ToDictionary(item => item.Id,
-            item => (IDictionary<string, object>)new Dictionary<string, object>
+        var objects = new Dictionary<string, IDictionary<string, object>>(StringComparer.Ordinal);
+        foreach (var item in options.Objects)
+        {
+            var direction = new Angle(item.Direction ?? [0, 360]);
+            objects.Add(item.Id, new UObject(new Dictionary<string, object>(StringComparer.Ordinal)
             {
                 ["Position"] = new NVector(item.Position),
-                ["Velocity"] = new NVector(item.Velocity)
-            }, StringComparer.Ordinal);
-        _objectIds.Add(options.Id, objects.Keys.ToHashSet(StringComparer.Ordinal));
+                ["Velocity"] = new NVector(item.Velocity),
+                ["Angle"] = direction,
+                ["AngleVelocity"] = new Angle(item.AngleVelocity ?? [0, direction.Denominator]),
+                ["FuelLevel"] = item.FuelLevel ?? 0,
+                ["FuelConsumption"] = item.FuelConsumption ?? 0
+            }));
+        }
         var scope = _scopes.Create();
+        Attach(options.Id, scope, objects);
+        return new GameSession(options.Id, scope);
+    }
+
+    // Restored sessions already have a scope and a Game.Object lookup.
+    public void Attach(string gameId, object scope, IReadOnlyDictionary<string, IDictionary<string, object>> objects,
+        bool registerObjectLookup = true)
+    {
+        foreach (var (id, values) in objects)
+        {
+            var direction = (Angle)values["Angle"];
+            var rotation = (Angle)values["AngleVelocity"];
+            if (direction.Denominator <= 0 || direction.Denominator != rotation.Denominator)
+                throw new ArgumentException("Direction and angular velocity need the same positive denominator.");
+            values.Add("Ship", new Ship(id, (NVector)values["Position"], (NVector)values["Velocity"],
+                direction, (int)values["FuelLevel"], (int)values["FuelConsumption"], rotation));
+        }
+        _objectIds.Add(gameId, objects.Keys.ToHashSet(StringComparer.Ordinal));
         _scopes.Execute(scope, new CallbackCommand(() =>
         {
             new RegisterAdapterCommand<IMovingObject>().Execute();
-            new RegisterIoCDependencyMoveCommand().Execute();
+            new RegisterIoCDependencyTransaction().Execute();
+            new RegisterIoCDependencyBurnFuelCommand().Execute();
+            new RegisterIoCDependencyShip().Execute();
+
             Ioc.Resolve<App.ICommand>("IoC.Register", "IMovingObject.Position.Get",
                 (Func<object[], object>)(args => ((IDictionary<string, object>)args[0])["Position"])).Execute();
             Ioc.Resolve<App.ICommand>("IoC.Register", "IMovingObject.Velocity.Get",
@@ -40,19 +68,27 @@ public sealed class ConfiguredGameFactory
             Ioc.Resolve<App.ICommand>("IoC.Register", "IMovingObject.Position.Set",
                 (Func<object[], object>)(args => new CallbackCommand(() =>
                     ((IDictionary<string, object>)args[0])["Position"] = (NVector)args[1]))).Execute();
-            Ioc.Resolve<App.ICommand>("IoC.Register", "Game.Object",
-                (Func<object[], object>)(args => objects[(string)args[0]])).Execute();
+
+            Ioc.Resolve<App.ICommand>("IoC.Register", "Commands.MoveCommand",
+                (Func<object[], object>)(args => Ioc.Resolve<ICommand>("Ship.Move", args[0]))).Execute();
+            Ioc.Resolve<App.ICommand>("IoC.Register", "Commands.RotateCommand",
+                (Func<object[], object>)(args => Ioc.Resolve<ICommand>("Ship.Rotate", args[0]))).Execute();
+            if (registerObjectLookup)
+                Ioc.Resolve<App.ICommand>("IoC.Register", "Game.Object",
+                    (Func<object[], object>)(args => objects[(string)args[0]])).Execute();
+            Ioc.Resolve<App.ICommand>("IoC.Register", "Game.Ship",
+                (Func<object[], object>)(args => objects[(string)args[0]]["Ship"])).Execute();
         }));
-        return new GameSession(options.Id, scope);
     }
 
     public IGameCommandFactory CreateCommandFactory() => new RegisteredGameCommandFactory(
         new Dictionary<string, Func<CommandRequestDto, ICommand>>(StringComparer.Ordinal)
         {
-            ["Move"] = PrepareMove
+            ["Move"] = PrepareMove,
+            ["Rotate"] = PrepareRotate
         });
 
-    private ICommand PrepareMove(CommandRequestDto request)
+    private string ReadObjectId(CommandRequestDto request)
     {
         if (request.Arguments.ValueKind != JsonValueKind.Object ||
             !request.Arguments.TryGetProperty("objectId", out var value) ||
@@ -60,14 +96,36 @@ public sealed class ConfiguredGameFactory
             !_objectIds[request.GameId].Contains(objectId))
             throw new InvalidOperationException(SubmissionReasons.InvalidArguments);
 
+        return objectId;
+    }
+
+    private ICommand PrepareMove(CommandRequestDto request)
+    {
+        var objectId = ReadObjectId(request);
+
         // Only immutable IDs cross the HTTP/worker boundary. IoC is accessed during Execute.
         return new CallbackCommand(() =>
         {
             var obj = Ioc.Resolve<IDictionary<string, object>>("Game.Object", objectId);
             Ioc.Resolve<ICommand>("Commands.MoveCommand", obj).Execute();
-            var position = (NVector)obj["Position"];
+            var ship = (Ship)obj["Ship"];
+            var position = ship.Position;
             _log($"Executed Move: game={request.GameId}, object={objectId}, commandId={request.CommandId}, " +
-                $"position=[{string.Join(",", Enumerable.Range(0, position.Size).Select(index => position[index]))}]");
+                $"position=[{string.Join(",", Enumerable.Range(0, position.Size).Select(index => position[index]))}], fuel={ship.FuelLevel}");
+        });
+    }
+
+    private ICommand PrepareRotate(CommandRequestDto request)
+    {
+        var objectId = ReadObjectId(request);
+
+        return new CallbackCommand(() =>
+        {
+            var obj = Ioc.Resolve<IDictionary<string, object>>("Game.Object", objectId);
+            Ioc.Resolve<ICommand>("Commands.RotateCommand", obj).Execute();
+            var ship = (Ship)obj["Ship"];
+            _log($"Executed Rotate: game={request.GameId}, object={objectId}, commandId={request.CommandId}, " +
+                $"angle=[{ship.Angle.Degrees},{ship.Angle.Denominator}]");
         });
     }
 

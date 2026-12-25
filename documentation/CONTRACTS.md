@@ -134,3 +134,11 @@ GameServerRuntime имеет последний необязательный а�
 GameScheduler.TryLease переводит Ready в Running; Complete вызывается диспетчером после GameExecutorPool.Completion. Поступления во время Running остаются в GameSlot и после возврата добавляются в хвост очереди. Непустая игра возвращается в Ready, пустая в Empty. Сетевой контракт и ICommand.Execute не меняются. Полная квота WorkerHost включает inbox, ожидающие и выполняемые команды; занятость всех executor-ов сама по себе не отказ, исчерпание backlog возвращает прежний 429.
 
 Runtime всегда использует пул, GameWorker без пула сохраняет синхронную композицию. Остановка закрывает приём и ожидает все потоки. Фатальная ошибка кванта прекращает диспетчеризацию и приём; StopAsync после join бросает AggregateException, не объявляя остаток выполненным. В этой базе нет автоматической замены и переноса: они остаются в отдельных PR. Зависший Execute может не дать shutdown завершиться.
+
+## Агрегат Ship, списание топлива и транзакции (PR №53)
+
+- `Ship` реализует `IMovingObject`, `IRotatingObject` и `IFuelable`.
+- `ShipSnapshot` (сериализуемый формат для снимков и UI): `shipId` (`string`), `position` (`int[]`), `velocity` (`int[]`), `direction` (`int[]` `[Degrees, Denominator]`), `angleVelocity` (`int[]?` `[Degrees, Denominator]`), `fuelLevel` (`int`), `fuelConsumption` (`int`).
+- Необязательные поля `MovingObjectOptions`: `Direction`, `AngleVelocity`, `FuelLevel`, `FuelConsumption` (по умолчанию угол `[0, 360]`, топливо `0`, расход `0`).
+- В игровом scope `ConfiguredGameFactory` регистрируются `Transaction.Manager`, `Commands.BurnFuel`, `Ship.Create`, `Ship.Move`, `Ship.Rotate`, `Ship.CreateSnapshot`, `Ship.FromSnapshot`, `Ship.ToJson`, `Ship.FromJson`, `Game.Object`, `Game.Ship`, а `Commands.MoveCommand` и `Commands.RotateCommand` делегируют к `Ship.Move` и `Ship.Rotate`.
+- `MoveShipCommand` выполняет движение и однократное списание `FuelConsumption` внутри транзакции `ITransactionManager`: доменные события (`PositionChangedEvent`, `FuelBurnedEvent`) публикуются только после успешного `Commit()`, а при нехватке топлива или иной ошибке выполняется `Rollback()` без изменения состояния и без публикации событий.
