@@ -21,39 +21,39 @@ public sealed class ConfiguredGameFactory
 
     public GameSession Create(GameOptions options)
     {
-        var ships = new Dictionary<string, Ship>(StringComparer.Ordinal);
         var objects = new Dictionary<string, IDictionary<string, object>>(StringComparer.Ordinal);
-
         foreach (var item in options.Objects)
         {
             var direction = new Angle(item.Direction ?? [0, 360]);
-            var angleVelocity = item.AngleVelocity is not null
-                ? new Angle(item.AngleVelocity)
-                : new Angle([0, direction.Denominator]);
-            var ship = new Ship(
-                item.Id,
-                new NVector(item.Position),
-                new NVector(item.Velocity),
-                direction,
-                item.FuelLevel ?? 0,
-                item.FuelConsumption ?? 0,
-                angleVelocity);
-
-            ships.Add(item.Id, ship);
             objects.Add(item.Id, new UObject(new Dictionary<string, object>(StringComparer.Ordinal)
             {
-                ["Position"] = ship.Position,
-                ["Velocity"] = ship.Velocity,
-                ["Angle"] = ship.Angle,
-                ["AngleVelocity"] = ship.AngleVelocity,
-                ["FuelLevel"] = ship.FuelLevel,
-                ["FuelConsumption"] = ship.FuelConsumption,
-                ["Ship"] = ship
+                ["Position"] = new NVector(item.Position),
+                ["Velocity"] = new NVector(item.Velocity),
+                ["Angle"] = direction,
+                ["AngleVelocity"] = new Angle(item.AngleVelocity ?? [0, direction.Denominator]),
+                ["FuelLevel"] = item.FuelLevel ?? 0,
+                ["FuelConsumption"] = item.FuelConsumption ?? 0
             }));
         }
-
-        _objectIds.Add(options.Id, objects.Keys.ToHashSet(StringComparer.Ordinal));
         var scope = _scopes.Create();
+        Attach(options.Id, scope, objects);
+        return new GameSession(options.Id, scope);
+    }
+
+    // Restored sessions already have a scope and a Game.Object lookup.
+    public void Attach(string gameId, object scope, IReadOnlyDictionary<string, IDictionary<string, object>> objects,
+        bool registerObjectLookup = true)
+    {
+        foreach (var (id, values) in objects)
+        {
+            var direction = (Angle)values["Angle"];
+            var rotation = (Angle)values["AngleVelocity"];
+            if (direction.Denominator <= 0 || direction.Denominator != rotation.Denominator)
+                throw new ArgumentException("Direction and angular velocity need the same positive denominator.");
+            values.Add("Ship", new Ship(id, (NVector)values["Position"], (NVector)values["Velocity"],
+                direction, (int)values["FuelLevel"], (int)values["FuelConsumption"], rotation));
+        }
+        _objectIds.Add(gameId, objects.Keys.ToHashSet(StringComparer.Ordinal));
         _scopes.Execute(scope, new CallbackCommand(() =>
         {
             new RegisterAdapterCommand<IMovingObject>().Execute();
@@ -73,12 +73,12 @@ public sealed class ConfiguredGameFactory
                 (Func<object[], object>)(args => Ioc.Resolve<ICommand>("Ship.Move", args[0]))).Execute();
             Ioc.Resolve<App.ICommand>("IoC.Register", "Commands.RotateCommand",
                 (Func<object[], object>)(args => Ioc.Resolve<ICommand>("Ship.Rotate", args[0]))).Execute();
-            Ioc.Resolve<App.ICommand>("IoC.Register", "Game.Object",
-                (Func<object[], object>)(args => objects[(string)args[0]])).Execute();
+            if (registerObjectLookup)
+                Ioc.Resolve<App.ICommand>("IoC.Register", "Game.Object",
+                    (Func<object[], object>)(args => objects[(string)args[0]])).Execute();
             Ioc.Resolve<App.ICommand>("IoC.Register", "Game.Ship",
-                (Func<object[], object>)(args => ships[(string)args[0]])).Execute();
+                (Func<object[], object>)(args => objects[(string)args[0]]["Ship"])).Execute();
         }));
-        return new GameSession(options.Id, scope);
     }
 
     public IGameCommandFactory CreateCommandFactory() => new RegisteredGameCommandFactory(

@@ -139,6 +139,11 @@ public sealed class ShipServerIntegrationTests
         zeroDenom.Games[0].Objects[0].AngleVelocity = [1, 0];
         Assert.Throws<ArgumentException>(zeroDenom.Validate);
 
+        var mismatched = CreateBaseOptions();
+        mismatched.Games[0].Objects[0].Direction = [3, 8];
+        mismatched.Games[0].Objects[0].AngleVelocity = [1, 360];
+        Assert.Throws<ArgumentException>(mismatched.Validate);
+
         var negativeFuel = CreateBaseOptions();
         negativeFuel.Games[0].Objects[0].FuelLevel = -1;
         Assert.Throws<ArgumentException>(negativeFuel.Validate);
@@ -146,6 +151,35 @@ public sealed class ShipServerIntegrationTests
         var negativeConsumption = CreateBaseOptions();
         negativeConsumption.Games[0].Objects[0].FuelConsumption = -5;
         Assert.Throws<ArgumentException>(negativeConsumption.Validate);
+    }
+
+    [Fact]
+    public void Attach_ContinuesAnExistingShipInItsOwnScope()
+    {
+        var scopes = new GameScopeFactory(() => { });
+        var scope = scopes.Create();
+        var factory = new ConfiguredGameFactory(scopes, _ => { });
+        var state = new Dictionary<string, object>
+        {
+            ["Position"] = new NVector(1, 2), ["Velocity"] = new NVector(1, 2),
+            ["Angle"] = new Angle([3, 8]), ["AngleVelocity"] = new Angle([2, 8]),
+            ["FuelLevel"] = 90, ["FuelConsumption"] = 10
+        };
+        scopes.Execute(scope, new ActionCommand(() => Ioc.Resolve<App.ICommand>("IoC.Register", "Game.Object",
+            (Func<object[], object>)(_ => state)).Execute()));
+        factory.Attach("game", scope, new Dictionary<string, IDictionary<string, object>> { ["ship"] = state },
+            registerObjectLookup: false);
+        scopes.Execute(scope, new ActionCommand(() =>
+        {
+            var ship = Ioc.Resolve<Ship>("Game.Ship", "ship");
+            Assert.Same(state, Ioc.Resolve<IDictionary<string, object>>("Game.Object", "ship"));
+            Assert.Same(ship, state["Ship"]);
+            Ioc.Resolve<ICommand>("Commands.MoveCommand", state).Execute();
+            Ioc.Resolve<ICommand>("Commands.RotateCommand", state).Execute();
+            Assert.Equal(80, ship.FuelLevel);
+            Assert.Equal(new NVector(2, 4), ship.Position);
+            Assert.Equal(new Angle([5, 8]), ship.Angle);
+        }));
     }
 
     private static GameServerOptions CreateBaseOptions() => new()
