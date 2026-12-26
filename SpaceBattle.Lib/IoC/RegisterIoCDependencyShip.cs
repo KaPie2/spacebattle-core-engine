@@ -5,6 +5,8 @@ namespace SpaceBattle.Lib;
 public class RegisterIoCDependencyShip : ICommand
 {
     public Func<NVector, Angle, NVector>? VelocityForHeading { get; init; }
+    public IFuelMovePolicy? FuelPolicy { get; init; }
+    public IMotionRulePolicy? MotionPolicy { get; init; }
 
     public void Execute()
     {
@@ -31,7 +33,43 @@ public class RegisterIoCDependencyShip : ICommand
         Ioc.Resolve<App.ICommand>(
             "IoC.Register",
             "Ship.Rotate",
-            (object[] args) => CreateRotateCommand(args)
+            (object[] args) => CreateRotateCommand(args, ResolveRotationDelta(args, 1))
+        ).Execute();
+
+        Ioc.Resolve<App.ICommand>(
+            "IoC.Register",
+            "Ship.TurnLeft",
+            (object[] args) => CreateRotateCommand(args, ResolveTurnDelta(args, 1))
+        ).Execute();
+
+        Ioc.Resolve<App.ICommand>(
+            "IoC.Register",
+            "Ship.TurnRight",
+            (object[] args) => CreateRotateCommand(args, ResolveTurnDelta(args, -1))
+        ).Execute();
+
+        Ioc.Resolve<App.ICommand>(
+            "IoC.Register",
+            "Ship.AlignVelocity",
+            (object[] args) => CreateAlignVelocityCommand(args)
+        ).Execute();
+
+        Ioc.Resolve<App.ICommand>(
+            "IoC.Register",
+            "Ship.Boost",
+            (object[] args) => CreateSpeedChangeCommand(args, 1)
+        ).Execute();
+
+        Ioc.Resolve<App.ICommand>(
+            "IoC.Register",
+            "Ship.Brake",
+            (object[] args) => CreateSpeedChangeCommand(args, -1)
+        ).Execute();
+
+        Ioc.Resolve<App.ICommand>(
+            "IoC.Register",
+            "Ship.Refuel",
+            (object[] args) => CreateRefuelCommand(args)
         ).Execute();
 
         Ioc.Resolve<App.ICommand>(
@@ -59,19 +97,74 @@ public class RegisterIoCDependencyShip : ICommand
         ).Execute();
     }
 
-    private static ICommand CreateMoveCommand(object[] args)
+    private ICommand CreateMoveCommand(object[] args)
     {
         var (ship, state) = ResolveTarget(args);
-        return new MoveShipCommand(ship, TryResolveTransactionManager(), state);
+        return new MoveShipCommand(ship, TryResolveTransactionManager(), state, null, FuelPolicy, MotionPolicy);
     }
 
-    private ICommand CreateRotateCommand(object[] args)
+    private ICommand CreateRotateCommand(object[] args, Func<Ship, Angle> computeDelta)
     {
         var (ship, state) = ResolveTarget(args);
         return state is null
             ? new RotateCommand(ship)
-            : new TransactionalRotateCommand(ship, TryResolveTransactionManager(), state, VelocityForHeading);
+            : new TransactionalRotateCommand(ship, TryResolveTransactionManager(), state, VelocityForHeading, computeDelta);
     }
+
+    private static ICommand CreateAlignVelocityCommand(object[] args)
+    {
+        var (ship, state) = ResolveTarget(args);
+        return new TransactionalVelocityCommand(ship, TryResolveTransactionManager(), state,
+            s => ShipHeadingMath.AlongHeading(s.Velocity, s.Angle));
+    }
+
+    private static ICommand CreateSpeedChangeCommand(object[] args, int sign)
+    {
+        var (ship, state) = ResolveTarget(args);
+        var delta = ResolveIntArg(args, "delta", 1);
+        return new TransactionalVelocityCommand(ship, TryResolveTransactionManager(), state, s =>
+        {
+            if (s.Velocity.Size != 2)
+                throw new ArgumentException("Speed change requires a 2D velocity.");
+
+            var speed = Math.Sqrt((double)s.Velocity[0] * s.Velocity[0] + (double)s.Velocity[1] * s.Velocity[1]);
+            var nextSpeed = Math.Max(0, checked((int)Math.Round(speed)) + sign * delta);
+            var heading = speed > 0 ? HeadingFromVelocity(s.Velocity, s.Angle.Denominator) : s.Angle;
+            return ShipHeadingMath.VectorForSpeed(nextSpeed, heading);
+        });
+    }
+
+    private static Angle HeadingFromVelocity(NVector velocity, int denominator)
+    {
+        var degrees = Math.Atan2(velocity[1], velocity[0]) * denominator / Math.Tau;
+        return new Angle([checked((int)Math.Round(degrees)), denominator]);
+    }
+
+    private static ICommand CreateRefuelCommand(object[] args)
+    {
+        var (ship, state) = ResolveTarget(args);
+        var amount = ResolveIntArg(args, "amount", 10);
+        return new TransactionalRefuelCommand(ship, TryResolveTransactionManager(), state, amount);
+    }
+
+    private static Func<Ship, Angle> ResolveRotationDelta(object[] args, int sign) =>
+        ship => new Angle([sign * ship.AngleVelocity.Degrees, ship.AngleVelocity.Denominator]);
+
+    private static Func<Ship, Angle> ResolveTurnDelta(object[] args, int sign)
+    {
+        var explicitDegrees = TryResolveIntArg(args, "degrees");
+        return explicitDegrees is { } degrees
+            ? ship => new Angle([sign * degrees, ship.Angle.Denominator])
+            : ResolveRotationDelta(args, sign);
+    }
+
+    private static int? TryResolveIntArg(object[] args, string key) =>
+        args.Length > 1 && args[1] is IReadOnlyDictionary<string, object> dict && dict.TryGetValue(key, out var raw)
+            ? Convert.ToInt32(raw)
+            : null;
+
+    private static int ResolveIntArg(object[] args, string key, int fallback) =>
+        TryResolveIntArg(args, key) ?? fallback;
 
     private static (Ship Ship, IDictionary<string, object>? State) ResolveTarget(object[] args)
     {
@@ -102,16 +195,18 @@ public class RegisterIoCDependencyShip : ICommand
         Ship ship,
         ITransactionManager transactions,
         IDictionary<string, object> state,
-        Func<NVector, Angle, NVector>? velocityForHeading) : ICommand
+        Func<NVector, Angle, NVector>? velocityForHeading,
+        Func<Ship, Angle> computeDelta) : ICommand
     {
         public void Execute()
         {
+            var delta = computeDelta(ship);
             state["Angle"] = ship.Angle;
-            state["AngleVelocity"] = ship.AngleVelocity;
+            state["AngleVelocity"] = delta;
             transactions.BeginTransaction(state);
             try
             {
-                var nextAngle = ship.Angle + ship.AngleVelocity;
+                var nextAngle = ship.Angle + delta;
                 var velocity = velocityForHeading?.Invoke(ship.Velocity, nextAngle);
                 if (velocity is not null)
                 {
@@ -124,6 +219,64 @@ public class RegisterIoCDependencyShip : ICommand
                 ship.Angle = nextAngle;
                 if (velocity is not null)
                     ship.Velocity = velocity;
+            }
+            catch
+            {
+                transactions.Rollback();
+                throw;
+            }
+        }
+    }
+
+    private sealed class TransactionalVelocityCommand(
+        Ship ship,
+        ITransactionManager transactions,
+        IDictionary<string, object>? state,
+        Func<Ship, NVector> nextVelocity) : ICommand
+    {
+        public void Execute()
+        {
+            var target = state ?? new Dictionary<string, object>(StringComparer.Ordinal);
+            target["Velocity"] = ship.Velocity;
+            transactions.BeginTransaction(target);
+            try
+            {
+                var updated = nextVelocity(ship);
+                if (updated.Size != ship.Position.Size)
+                    throw new ArgumentException("Incompatible velocity dimensions.");
+
+                transactions.SetProperty("Velocity", updated);
+                transactions.Commit();
+                ship.Velocity = updated;
+            }
+            catch
+            {
+                transactions.Rollback();
+                throw;
+            }
+        }
+    }
+
+    private sealed class TransactionalRefuelCommand(
+        Ship ship,
+        ITransactionManager transactions,
+        IDictionary<string, object>? state,
+        int amount) : ICommand
+    {
+        public void Execute()
+        {
+            if (amount <= 0)
+                throw new ArgumentOutOfRangeException(nameof(amount), "Refuel amount must be positive.");
+
+            var target = state ?? new Dictionary<string, object>(StringComparer.Ordinal);
+            target["FuelLevel"] = ship.FuelLevel;
+            transactions.BeginTransaction(target);
+            try
+            {
+                var nextFuel = checked(ship.FuelLevel + amount);
+                transactions.SetProperty("FuelLevel", nextFuel);
+                transactions.Commit();
+                ship.FuelLevel = nextFuel;
             }
             catch
             {

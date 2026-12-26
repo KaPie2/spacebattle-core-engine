@@ -64,6 +64,11 @@ public static class ServerSnapshotReader
                 builder.AddPendingCommand(pending);
             }
 
+            if (builder is IServerGamePolicyBuilder policyBuilder)
+            {
+                policyBuilder.ConfigureGamePolicy(state.Rules, state.Commands);
+            }
+
             builder.EndGame();
         }
 
@@ -71,7 +76,7 @@ public static class ServerSnapshotReader
     }
 }
 
-public sealed class MacroSnapshotBuilder(params IServerSnapshotBuilder[] builders) : IServerSnapshotBuilder
+public sealed class MacroSnapshotBuilder(params IServerSnapshotBuilder[] builders) : IServerGamePolicyBuilder
 {
     private readonly IServerSnapshotBuilder[] _builders = builders ?? throw new ArgumentNullException(nameof(builders));
 
@@ -95,6 +100,17 @@ public sealed class MacroSnapshotBuilder(params IServerSnapshotBuilder[] builder
         foreach (var builder in _builders) builder.AddPendingCommand(command);
     }
 
+    public void ConfigureGamePolicy(
+        GameRulesSnapshotDto? rules,
+        IReadOnlyDictionary<string, CommandDefinitionDto>? commands)
+    {
+        foreach (var builder in _builders)
+        {
+            if (builder is IServerGamePolicyBuilder policyBuilder)
+                policyBuilder.ConfigureGamePolicy(rules, commands);
+        }
+    }
+
     public void EndGame()
     {
         foreach (var builder in _builders) builder.EndGame();
@@ -106,12 +122,15 @@ public sealed class MacroSnapshotBuilder(params IServerSnapshotBuilder[] builder
     }
 }
 
-public sealed class ServerSnapshotValidatorBuilder : IServerSnapshotBuilder
+public sealed class ServerSnapshotValidatorBuilder : IServerGamePolicyBuilder
 {
     private readonly CommandRequestValidator _commandValidator = new();
     private readonly List<string> _errors = new();
     private readonly HashSet<string> _gameIds = new(StringComparer.Ordinal);
     private HashSet<string> _objectIds = new(StringComparer.Ordinal);
+    private readonly List<CommandRequestDto> _pendingCommands = new();
+    private GameRulesSnapshotDto? _currentRules;
+    private IReadOnlyDictionary<string, CommandDefinitionDto>? _currentCommands;
     private string? _currentGameId;
     private long _currentGameGeneration;
     private bool _serverStarted;
@@ -143,6 +162,9 @@ public sealed class ServerSnapshotValidatorBuilder : IServerSnapshotBuilder
         _currentGameId = gameId;
         _currentGameGeneration = generation;
         _objectIds = new HashSet<string>(StringComparer.Ordinal);
+        _pendingCommands.Clear();
+        _currentRules = null;
+        _currentCommands = null;
 
         if (string.IsNullOrWhiteSpace(gameId))
             _errors.Add("GameId is required.");
@@ -190,11 +212,56 @@ public sealed class ServerSnapshotValidatorBuilder : IServerSnapshotBuilder
             _errors.Add($"Pending command GameId '{command.GameId}' does not match '{_currentGameId}'.");
         if (command.Generation > _currentGameGeneration)
             _errors.Add($"Pending command Generation {command.Generation} exceeds game generation {_currentGameGeneration}.");
+
+        _pendingCommands.Add(command);
+    }
+
+    public void ConfigureGamePolicy(
+        GameRulesSnapshotDto? rules,
+        IReadOnlyDictionary<string, CommandDefinitionDto>? commands)
+    {
+        EnsureGameOpen();
+        _currentRules = rules;
+        _currentCommands = commands;
+        GameRulePolicyCatalog.Validate(rules, commands, _errors);
     }
 
     public void EndGame()
     {
         EnsureGameOpen();
+        if (_currentCommands is not null)
+        {
+            IReadOnlyDictionary<string, CommandDefinitionDto> effectiveCommands;
+            try
+            {
+                effectiveCommands = _currentRules is null
+                    ? _currentCommands
+                    : GameRulePolicyCatalog.ResolveEffectiveCommands(_currentRules, _currentCommands);
+            }
+            catch (ArgumentException error)
+            {
+                _errors.Add(error.Message);
+                effectiveCommands = new Dictionary<string, CommandDefinitionDto>(StringComparer.Ordinal);
+            }
+
+            foreach (var pending in _pendingCommands)
+            {
+                if (!effectiveCommands.TryGetValue(pending.Command, out var def))
+                {
+                    _errors.Add($"Pending command '{pending.Command}' is not allowed in game '{_currentGameId}'.");
+                    continue;
+                }
+
+                try
+                {
+                    CommandArgumentBinder.Bind(def, pending.Arguments, _objectIds);
+                }
+                catch (InvalidOperationException)
+                {
+                    _errors.Add($"Pending command '{pending.Command}' in game '{_currentGameId}' has invalid arguments.");
+                }
+            }
+        }
         _currentGameId = null;
     }
 
@@ -222,7 +289,7 @@ public sealed class ServerSnapshotValidatorBuilder : IServerSnapshotBuilder
     }
 }
 
-public sealed class ServerSnapshotDocumentBuilder : IServerSnapshotBuilder
+public sealed class ServerSnapshotDocumentBuilder : IServerGamePolicyBuilder
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -234,6 +301,8 @@ public sealed class ServerSnapshotDocumentBuilder : IServerSnapshotBuilder
     private long _currentGameGeneration;
     private List<GameObjectSnapshotDto>? _currentObjects;
     private List<CommandRequestDto>? _currentPending;
+    private GameRulesSnapshotDto? _currentRules;
+    private IReadOnlyDictionary<string, CommandDefinitionDto>? _currentCommands;
     private bool _completed;
 
     public void BeginServer(int formatVersion, long generation)
@@ -243,6 +312,8 @@ public sealed class ServerSnapshotDocumentBuilder : IServerSnapshotBuilder
         _games.Clear();
         _routes.Clear();
         _currentGameId = null;
+        _currentRules = null;
+        _currentCommands = null;
         _completed = false;
     }
 
@@ -255,6 +326,8 @@ public sealed class ServerSnapshotDocumentBuilder : IServerSnapshotBuilder
         _currentGameGeneration = generation;
         _currentObjects = new List<GameObjectSnapshotDto>();
         _currentPending = new List<CommandRequestDto>();
+        _currentRules = null;
+        _currentCommands = null;
         _routes[gameId] = workerId;
     }
 
@@ -277,17 +350,30 @@ public sealed class ServerSnapshotDocumentBuilder : IServerSnapshotBuilder
         _currentPending.Add(command);
     }
 
+    public void ConfigureGamePolicy(
+        GameRulesSnapshotDto? rules,
+        IReadOnlyDictionary<string, CommandDefinitionDto>? commands)
+    {
+        if (_currentGameId is null)
+            throw new InvalidOperationException("Call BeginGame before ConfigureGamePolicy.");
+
+        _currentRules = rules;
+        _currentCommands = commands;
+    }
+
     public void EndGame()
     {
         if (_currentGameId is null || _currentObjects is null || _currentPending is null)
             throw new InvalidOperationException("No active game to close.");
 
-        var state = new GameStateSnapshotDto(_currentObjects, _currentPending);
+        var state = new GameStateSnapshotDto(_currentObjects, _currentPending, _currentRules, _currentCommands);
         var stateJson = JsonSerializer.SerializeToElement(state, JsonOptions);
         _games.Add(new GameSnapshotDto(_currentGameId, _currentGameGeneration, stateJson));
         _currentGameId = null;
         _currentObjects = null;
         _currentPending = null;
+        _currentRules = null;
+        _currentCommands = null;
     }
 
     public void EndServer()
@@ -309,9 +395,11 @@ public sealed class ServerSnapshotDocumentBuilder : IServerSnapshotBuilder
     public string ToJson() => new JsonServerSnapshotSerializer().Serialize(Build());
 }
 
-public sealed class RestoredServerBuilder : IServerSnapshotBuilder
+public sealed class RestoredServerBuilder : IServerGamePolicyBuilder
 {
     private readonly Action<string, object, IReadOnlyDictionary<string, IDictionary<string, object>>>? _configureGame;
+    private readonly Action<string, object, IReadOnlyDictionary<string, IDictionary<string, object>>,
+        GameRulesSnapshotDto?, IReadOnlyDictionary<string, CommandDefinitionDto>?>? _configureGamePolicy;
     private readonly IGameScopeFactory _scopeFactory;
     private readonly IGameCommandFactory _commandFactory;
     private readonly TimeSpan _quantum;
@@ -331,7 +419,9 @@ public sealed class RestoredServerBuilder : IServerSnapshotBuilder
         TimeSpan quantum,
         Func<ICommand, Exception, ICommand> exceptionHandler,
         TimeProvider? clock = null,
-        Action<string, object, IReadOnlyDictionary<string, IDictionary<string, object>>>? configureGame = null)
+        Action<string, object, IReadOnlyDictionary<string, IDictionary<string, object>>>? configureGame = null,
+        Action<string, object, IReadOnlyDictionary<string, IDictionary<string, object>>,
+            GameRulesSnapshotDto?, IReadOnlyDictionary<string, CommandDefinitionDto>?>? configureGamePolicy = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(quantum, TimeSpan.Zero);
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
@@ -340,6 +430,7 @@ public sealed class RestoredServerBuilder : IServerSnapshotBuilder
         _exceptionHandler = exceptionHandler ?? throw new ArgumentNullException(nameof(exceptionHandler));
         _clock = clock ?? TimeProvider.System;
         _configureGame = configureGame;
+        _configureGamePolicy = configureGamePolicy;
     }
 
     public void BeginServer(int formatVersion, long generation)
@@ -368,6 +459,18 @@ public sealed class RestoredServerBuilder : IServerSnapshotBuilder
     {
         _validator.AddPendingCommand(command);
         _current?.PendingCommands.Add(command);
+    }
+
+    public void ConfigureGamePolicy(
+        GameRulesSnapshotDto? rules,
+        IReadOnlyDictionary<string, CommandDefinitionDto>? commands)
+    {
+        _validator.ConfigureGamePolicy(rules, commands);
+        if (_current is not null)
+        {
+            _current.Rules = rules;
+            _current.Commands = commands;
+        }
     }
 
     public void EndGame()
@@ -416,7 +519,11 @@ public sealed class RestoredServerBuilder : IServerSnapshotBuilder
                 ).Execute();
             }));
 
-            _configureGame?.Invoke(entry.GameId, scope, objects);
+            if (_configureGamePolicy is not null)
+                _configureGamePolicy.Invoke(entry.GameId, scope, objects, entry.Rules, entry.Commands);
+            else
+                _configureGame?.Invoke(entry.GameId, scope, objects);
+
             var scheduled = new ScheduledGame(
                 _quantum,
                 _clock,
@@ -428,7 +535,8 @@ public sealed class RestoredServerBuilder : IServerSnapshotBuilder
                 scheduled.Receive(_commandFactory.Create(pending));
             }
 
-            games.Add(entry.GameId, new RestoredGame(entry.GameId, entry.Generation, entry.WorkerId, scope, objects, scheduled));
+            games.Add(entry.GameId, new RestoredGame(
+                entry.GameId, entry.Generation, entry.WorkerId, scope, objects, scheduled, entry.Rules, entry.Commands));
             routes.Add(entry.GameId, entry.WorkerId);
         }
 
@@ -442,6 +550,8 @@ public sealed class RestoredServerBuilder : IServerSnapshotBuilder
         public string WorkerId { get; } = workerId;
         public List<GameObjectSnapshotDto> Objects { get; } = new();
         public List<CommandRequestDto> PendingCommands { get; } = new();
+        public GameRulesSnapshotDto? Rules { get; set; }
+        public IReadOnlyDictionary<string, CommandDefinitionDto>? Commands { get; set; }
     }
 
     private sealed class CallbackCommand(Action action) : ICommand

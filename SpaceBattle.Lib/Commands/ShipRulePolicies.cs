@@ -1,0 +1,82 @@
+namespace SpaceBattle.Lib;
+
+public interface IFuelMovePolicy
+{
+    int NextFuelLevel(Ship ship);
+}
+
+public sealed class BurnFuelMovePolicy : IFuelMovePolicy
+{
+    public int NextFuelLevel(Ship ship) => ship.BurnFuelForMove();
+}
+
+public sealed class FreeFuelMovePolicy : IFuelMovePolicy
+{
+    public int NextFuelLevel(Ship ship) => ship.FuelLevel;
+}
+
+public interface IMotionRulePolicy
+{
+    void ValidateMove(NVector from, NVector velocity, NVector to);
+}
+
+public sealed class UnboundedMotionPolicy : IMotionRulePolicy
+{
+    public void ValidateMove(NVector from, NVector velocity, NVector to) { }
+}
+
+public sealed class CompositeMotionPolicy(params IMotionRulePolicy[] policies) : IMotionRulePolicy
+{
+    public void ValidateMove(NVector from, NVector velocity, NVector to)
+    {
+        foreach (var policy in policies)
+            policy.ValidateMove(from, velocity, to);
+    }
+}
+
+public sealed class MaxStepMotionPolicy(int maxStep) : IMotionRulePolicy
+{
+    public void ValidateMove(NVector from, NVector velocity, NVector to)
+    {
+        for (var i = 0; i < velocity.Size; i++)
+        {
+            if (Math.Abs(velocity[i]) > maxStep)
+                throw new CommandException($"Шаг перемещения превышает допустимый предел {maxStep}.");
+        }
+    }
+}
+
+public sealed class FieldBoundsMotionPolicy(int minX, int maxX, int minY, int maxY) : IMotionRulePolicy
+{
+    public void ValidateMove(NVector from, NVector velocity, NVector to)
+    {
+        if (to.Size < 2)
+            throw new CommandException("Для проверки границ поля требуется 2D-позиция.");
+
+        if (to[0] < minX || to[0] > maxX || to[1] < minY || to[1] > maxY)
+            throw new CommandException($"Позиция [{to[0]}, {to[1]}] выходит за границы поля [{minX}..{maxX}, {minY}..{maxY}].");
+    }
+}
+
+public static class ShipHeadingMath
+{
+    public static NVector AlongHeading(NVector velocity, Angle heading)
+    {
+        if (velocity.Size != 2)
+            throw new ArgumentException("Following the heading requires a 2D velocity.");
+
+        var speed = Math.Sqrt((double)velocity[0] * velocity[0] + (double)velocity[1] * velocity[1]);
+        var radians = Math.Tau * heading.Degrees / heading.Denominator;
+        return new NVector(
+            checked((int)Math.Round(speed * Math.Cos(radians))),
+            checked((int)Math.Round(speed * Math.Sin(radians))));
+    }
+
+    public static NVector VectorForSpeed(int speed, Angle heading)
+    {
+        var radians = Math.Tau * heading.Degrees / heading.Denominator;
+        return new NVector(
+            checked((int)Math.Round(speed * Math.Cos(radians))),
+            checked((int)Math.Round(speed * Math.Sin(radians))));
+    }
+}

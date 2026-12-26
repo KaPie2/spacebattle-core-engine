@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace SpaceBattle.Lib.Server;
 
 /// <summary>Поэтапный строитель состояния сервера из снимка (результат не включается в интерфейс).</summary>
@@ -9,6 +11,14 @@ public interface IServerSnapshotBuilder
     void AddPendingCommand(CommandRequestDto command);
     void EndGame();
     void EndServer();
+}
+
+/// <summary>Дополнительное расширение строителя для передачи правил мира и JSON-определений команд игры.</summary>
+public interface IServerGamePolicyBuilder : IServerSnapshotBuilder
+{
+    void ConfigureGamePolicy(
+        GameRulesSnapshotDto? rules,
+        IReadOnlyDictionary<string, CommandDefinitionDto>? commands);
 }
 
 public sealed record GameObjectSnapshotDto(
@@ -46,7 +56,9 @@ public sealed record GameObjectSnapshotDto(
 
 public sealed record GameStateSnapshotDto(
     IReadOnlyList<GameObjectSnapshotDto> Objects,
-    IReadOnlyList<CommandRequestDto>? PendingCommands = null);
+    IReadOnlyList<CommandRequestDto>? PendingCommands = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GameRulesSnapshotDto? Rules = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyDictionary<string, CommandDefinitionDto>? Commands = null);
 
 public sealed record RestoredGame(
     string GameId,
@@ -54,7 +66,9 @@ public sealed record RestoredGame(
     string WorkerId,
     object Scope,
     IReadOnlyDictionary<string, IDictionary<string, object>> Objects,
-    ScheduledGame ScheduledGame);
+    ScheduledGame ScheduledGame,
+    GameRulesSnapshotDto? Rules = null,
+    IReadOnlyDictionary<string, CommandDefinitionDto>? Commands = null);
 
 public sealed record RestoredServerState(
     int FormatVersion,

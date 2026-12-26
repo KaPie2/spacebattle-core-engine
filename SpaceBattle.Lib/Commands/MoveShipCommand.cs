@@ -6,6 +6,8 @@ public class MoveShipCommand : ICommand
     private readonly ITransactionManager _transactions;
     private readonly IDictionary<string, object>? _state;
     private readonly Action? _beforeCommit;
+    private readonly IFuelMovePolicy _fuelPolicy;
+    private readonly IMotionRulePolicy _motionPolicy;
 
     public MoveShipCommand(Ship ship)
         : this(ship, new TransactionManager())
@@ -16,12 +18,16 @@ public class MoveShipCommand : ICommand
         Ship ship,
         ITransactionManager transactions,
         IDictionary<string, object>? state = null,
-        Action? beforeCommit = null)
+        Action? beforeCommit = null,
+        IFuelMovePolicy? fuelPolicy = null,
+        IMotionRulePolicy? motionPolicy = null)
     {
         _ship = ship ?? throw new ArgumentNullException(nameof(ship));
         _transactions = transactions ?? throw new ArgumentNullException(nameof(transactions));
         _state = state;
         _beforeCommit = beforeCommit;
+        _fuelPolicy = fuelPolicy ?? new BurnFuelMovePolicy();
+        _motionPolicy = motionPolicy ?? new UnboundedMotionPolicy();
     }
 
     public void Execute()
@@ -38,9 +44,10 @@ public class MoveShipCommand : ICommand
         try
         {
             var newPos = _ship.Position + _ship.Velocity;
+            _motionPolicy.ValidateMove(_ship.Position, _ship.Velocity, newPos);
             _transactions.SetProperty("Position", newPos);
 
-            var newFuel = _ship.BurnFuelForMove();
+            var newFuel = _fuelPolicy.NextFuelLevel(_ship);
             _transactions.SetProperty("FuelLevel", newFuel);
 
             _beforeCommit?.Invoke();
