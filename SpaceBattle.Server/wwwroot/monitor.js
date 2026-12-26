@@ -2,7 +2,7 @@ const $ = selector => document.querySelector(selector);
 const SVG_NS = "http://www.w3.org/2000/svg";
 const FIELD_W = 640;
 const FIELD_H = 400;
-const PAD = 54;
+const PAD = 44;
 
 const games = $("#games");
 const ships = $("#ships");
@@ -10,24 +10,28 @@ const moveButton = $("#move-btn");
 const rotateButton = $("#rotate-btn");
 const transfer = $("#transfer");
 const target = $("#target");
+const migration = $("#migration");
+const field = $("#field");
+const hudEl = $("#hud");
+const errorBanner = $("#connection-error");
+const feedEl = $("ol.event-feed");
+
+let channel, state, knownGames;
 let peers = {};
 let transferring = false;
 let requestedGame = new URLSearchParams(location.search).get("game");
-let knownGames;
-const field = $("#field");
-const hudState = $("#state");
-const hudMetrics = $("#hud-metrics");
-
-let channel, state;
-const pending = new Set();
+let wsConnected = false;
+let httpOk = false;
+const pending = new Map();
+const rowsById = new Map();
 const trails = new Map();
 const fuelPeaks = new Map();
 
-const STARS = Array.from({ length: 46 }, (_, i) => ({
+const STARS = Array.from({ length: 44 }, (_, i) => ({
     x: ((i * 137 + 29) % 620) + 10,
     y: ((i * 89 + 41) % 380) + 10,
-    r: (i % 3 === 0) ? 1.5 : 0.9,
-    o: 0.18 + (i % 5) * 0.11
+    r: (i % 4 === 0) ? 1.4 : 0.85,
+    o: 0.14 + (i % 5) * 0.09
 }));
 
 function el(tag, attrs = {}, text = null) {
@@ -37,20 +41,51 @@ function el(tag, attrs = {}, text = null) {
     return node;
 }
 
-function log(id, text, kind = "") {
-    $("#empty").hidden = true;
-    const row = document.createElement("li");
+function updateErrorBanner() {
+    if (!httpOk && !wsConnected) {
+        errorBanner.hidden = false;
+        errorBanner.textContent = "Нет связи с сервером. Переподключение...";
+    } else if (!httpOk) {
+        errorBanner.hidden = false;
+        errorBanner.textContent = "Сервер не отвечает. Повтор запроса...";
+    } else if (!wsConnected) {
+        errorBanner.hidden = false;
+        errorBanner.textContent = "Канал результатов переподключается...";
+    } else {
+        errorBanner.hidden = true;
+        errorBanner.textContent = "";
+    }
+}
+
+function upsertLog(id, text, kind = "") {
+    let row = rowsById.get(id);
+    if (!row) {
+        row = document.createElement("li");
+        row.className = "event-row";
+        const title = document.createElement("span");
+        title.className = "event-title";
+        const time = document.createElement("time");
+        row.append(title, time);
+        feedEl.prepend(row);
+        rowsById.set(id, row);
+        while (feedEl.children.length > 200) {
+            const removed = feedEl.lastChild;
+            removed.remove();
+            for (const [key, val] of rowsById) {
+                if (val === removed) {
+                    rowsById.delete(key);
+                    break;
+                }
+            }
+        }
+    }
     row.dataset.kind = kind;
-    const line = document.createElement("div");
-    line.className = "line";
-    const time = document.createElement("time");
-    time.textContent = new Date().toLocaleTimeString();
-    line.append(text, time);
-    const code = document.createElement("small");
-    code.textContent = id;
-    row.append(line, code);
-    $("ol").prepend(row);
-    if ($("ol").children.length > 200) $("ol").lastChild.remove();
+    row.querySelector(".event-title").textContent = text;
+    row.querySelector("time").textContent = new Date().toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit"
+    });
 }
 
 function shipAngleDegrees(ship) {
@@ -119,8 +154,8 @@ function computeBounds(currentState) {
         minY = midY - minSpan / 2;
         maxY = midY + minSpan / 2;
     }
-    const padX = (maxX - minX) * 0.2;
-    const padY = (maxY - minY) * 0.2;
+    const padX = (maxX - minX) * 0.22;
+    const padY = (maxY - minY) * 0.22;
     minX -= padX;
     maxX += padX;
     minY -= padY;
@@ -146,7 +181,7 @@ function computeBounds(currentState) {
 function drawSpaceBackdrop(bounds, step) {
     const bgGroup = el("g", { "aria-hidden": "true" });
     for (const s of STARS) {
-        bgGroup.append(el("circle", { cx: s.x, cy: s.y, r: s.r, fill: "#dceaff", opacity: s.o }));
+        bgGroup.append(el("circle", { cx: s.x, cy: s.y, r: s.r, fill: "#dbe8ff", opacity: s.o }));
     }
 
     const startX = Math.ceil(bounds.worldLeft / step) * step;
@@ -154,14 +189,14 @@ function drawSpaceBackdrop(bounds, step) {
         const sx = bounds.toX(x);
         const isOrigin = Math.abs(x) < 1e-6;
         bgGroup.append(el("line", {
-            x1: sx, y1: 14, x2: sx, y2: FIELD_H - 24,
-            stroke: isOrigin ? "#35537a" : "#182842",
-            "stroke-width": isOrigin ? 1.2 : 0.8,
-            "stroke-opacity": isOrigin ? 0.7 : 0.45
+            x1: sx, y1: 14, x2: sx, y2: FIELD_H - 26,
+            stroke: isOrigin ? "#3b5275" : "#182438",
+            "stroke-width": isOrigin ? 1.25 : 0.8,
+            "stroke-opacity": isOrigin ? 0.75 : 0.55
         }));
         bgGroup.append(el("text", {
             x: sx, y: FIELD_H - 8, "text-anchor": "middle",
-            fill: "#6a84a6", "font-size": 10
+            fill: "#93a7c4", "font-size": 12
         }, Number(x.toFixed(2))));
     }
 
@@ -170,14 +205,14 @@ function drawSpaceBackdrop(bounds, step) {
         const sy = bounds.toY(y);
         const isOrigin = Math.abs(y) < 1e-6;
         bgGroup.append(el("line", {
-            x1: 30, y1: sy, x2: FIELD_W - 14, y2: sy,
-            stroke: isOrigin ? "#35537a" : "#182842",
-            "stroke-width": isOrigin ? 1.2 : 0.8,
-            "stroke-opacity": isOrigin ? 0.7 : 0.45
+            x1: 36, y1: sy, x2: FIELD_W - 14, y2: sy,
+            stroke: isOrigin ? "#3b5275" : "#182438",
+            "stroke-width": isOrigin ? 1.25 : 0.8,
+            "stroke-opacity": isOrigin ? 0.75 : 0.55
         }));
         bgGroup.append(el("text", {
-            x: 24, y: sy + 3, "text-anchor": "end",
-            fill: "#6a84a6", "font-size": 10
+            x: 29, y: sy + 4, "text-anchor": "end",
+            fill: "#93a7c4", "font-size": 12
         }, Number(y.toFixed(2))));
     }
     return bgGroup;
@@ -188,10 +223,6 @@ function renderField(currentState) {
     field.replaceChildren(title);
 
     if (!currentState || !currentState.ships?.length) {
-        field.append(el("text", {
-            x: FIELD_W / 2, y: FIELD_H / 2, "text-anchor": "middle",
-            fill: "#97aecb", "font-size": 15
-        }, "Подключение к сектору…"));
         return;
     }
 
@@ -200,9 +231,9 @@ function renderField(currentState) {
 
     const defs = el("defs");
     const marker = el("marker", {
-        id: "vel-arrow", markerWidth: 7, markerHeight: 7, refX: 5, refY: 3.5, orient: "auto"
+        id: "vel-arrow", markerWidth: 7, markerHeight: 7, refX: 5.5, refY: 3.5, orient: "auto"
     });
-    marker.append(el("path", { d: "M0,0.5 L6.5,3.5 L0,6.5 z", fill: "#60a5fa" }));
+    marker.append(el("path", { d: "M0,0.5 L6.5,3.5 L0,6.5 z", fill: "#58b4ff" }));
     defs.append(marker);
     field.append(defs, drawSpaceBackdrop(bounds, step));
 
@@ -221,7 +252,7 @@ function renderField(currentState) {
         const deg = shipAngleDegrees(ship);
         const lowFuel = ship.fuelLevel < ship.fuelConsumption;
         const selected = ship.id === ships.value;
-        const shipColor = lowFuel ? "#ff9e8a" : "#7cf2d4";
+        const shipColor = lowFuel ? "#ff8a7a" : "#f3a83b";
 
         const key = `${currentState.serverId}:${currentState.gameId}:${ship.id}`;
         const points = (trails.get(key) ?? [])
@@ -229,56 +260,71 @@ function renderField(currentState) {
             .join(" ");
         if (points) {
             trailGroup.append(el("polyline", {
-                points, fill: "none", stroke: shipColor,
-                "stroke-opacity": 0.4, "stroke-width": 2, "stroke-dasharray": "4 4"
+                points, fill: "none", stroke: "#5ce0b8",
+                "stroke-opacity": 0.45, "stroke-width": 2, "stroke-dasharray": "4 4"
             }));
         }
 
         if (vx !== 0 || vy !== 0) {
             shipGroup.append(el("line", {
                 x1: sx, y1: sy, x2: tx, y2: ty,
-                stroke: "#60a5fa", "stroke-width": 1.6, "stroke-opacity": 0.8,
+                stroke: "#58b4ff", "stroke-width": 1.8, "stroke-opacity": 0.85,
                 "stroke-dasharray": "4 3", "marker-end": "url(#vel-arrow)"
             }));
         }
 
-        const markerGroup = el("g", {
-            class: "ship-hit",
-            transform: `translate(${sx.toFixed(1)}, ${sy.toFixed(1)})`
-        });
-        markerGroup.onclick = () => {
+        const selectShip = () => {
             ships.value = ship.id;
             render();
         };
 
+        const markerGroup = el("g", {
+            class: "ship-hit",
+            role: "button",
+            tabindex: 0,
+            "aria-pressed": selected ? "true" : "false",
+            "aria-label": `Корабль ${ship.id}, позиция [${x}, ${y}], курс ${deg.toFixed(0)}°`,
+            transform: `translate(${sx.toFixed(1)}, ${sy.toFixed(1)})`
+        });
+        markerGroup.onclick = selectShip;
+        markerGroup.onkeydown = event => {
+            if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                selectShip();
+            }
+        };
+
         if (selected) {
             markerGroup.append(el("circle", {
-                r: 23, fill: "none", stroke: shipColor, "stroke-opacity": 0.55,
-                "stroke-width": 1.4, "stroke-dasharray": "3 3"
+                r: 24, fill: "none", stroke: shipColor, "stroke-opacity": 0.65,
+                "stroke-width": 1.5, "stroke-dasharray": "4 3"
             }));
         }
 
         const hull = el("g", { transform: `rotate(${(-deg).toFixed(1)})` });
         if (!lowFuel) {
             hull.append(el("polygon", {
-                points: "-10,-4 -20,0 -10,4",
-                fill: "#ffd17c", opacity: 0.85
+                points: "-11,-4 -22,0 -11,4",
+                fill: "#ffd990", opacity: 0.9
             }));
         }
         hull.append(el("polygon", {
-            points: "17,0 -11,-10 -6,0 -11,10",
-            fill: shipColor, stroke: "#06101a", "stroke-width": 1.4
+            points: "18,0 -11,-10 -6,0 -11,10",
+            fill: shipColor, stroke: "#070b12", "stroke-width": 1.5
         }));
         hull.append(el("polygon", {
             points: "8,0 -2,-4 -2,4",
-            fill: "#0c1526", opacity: 0.8
+            fill: "#0b111c", opacity: 0.85
         }));
         markerGroup.append(hull);
 
-        const labelY = sy < 65 ? 32 : -24;
+        let labelY = vy > 0 ? 36 : -28;
+        if (sy + labelY > FIELD_H - 34) labelY = -28;
+        if (sy + labelY < 22) labelY = 36;
         markerGroup.append(el("text", {
             x: 0, y: labelY, "text-anchor": "middle",
-            fill: "#eef4ff", "font-size": 12, "font-weight": 600
+            fill: "#eef3fa", stroke: "#070b12", "stroke-width": 4, "paint-order": "stroke",
+            "stroke-linejoin": "round", "font-size": 13, "font-weight": 600
         }, `${ship.id} [${x}, ${y}]`));
 
         shipGroup.append(markerGroup);
@@ -289,25 +335,21 @@ function renderField(currentState) {
 
 function renderHud(currentState, ship) {
     if (!ship) {
-        hudState.textContent = "Нет данных о корабле";
-        hudMetrics.replaceChildren();
+        hudEl.replaceChildren();
         return;
     }
 
-    const denom = ship.angleDenominator || 360;
     const deg = shipAngleDegrees(ship);
     const lowFuel = ship.fuelLevel < ship.fuelConsumption;
     const key = `${currentState.serverId}:${currentState.gameId}:${ship.id}`;
     const maxFuel = fuelPeaks.get(key) ?? Math.max(ship.fuelLevel, 1);
-
-    hudState.textContent = `${currentState.serverId} · ${currentState.workerId} · в очереди ${currentState.pending}`;
 
     const makeItem = (label, value) => {
         const span = document.createElement("span");
         span.className = "hud-item";
         const strong = document.createElement("strong");
         strong.textContent = value;
-        span.append(`${label}: `, strong);
+        span.append(`${label}:`, " ", strong);
         return span;
     };
 
@@ -318,19 +360,19 @@ function renderHud(currentState, ship) {
     bar.value = ship.fuelLevel;
     if (lowFuel) bar.classList.add("low");
     const fuelVal = document.createElement("strong");
-    fuelVal.textContent = `${ship.fuelLevel} (−${ship.fuelConsumption})`;
-    fuelWrap.append("Топливо: ", bar, fuelVal);
+    fuelVal.textContent = String(ship.fuelLevel);
+    fuelWrap.append("Топливо:", " ", bar, " ", fuelVal);
     if (lowFuel) {
         const warn = document.createElement("span");
-        warn.className = "low-badge";
-        warn.textContent = "недостаточно";
+        warn.className = "low-fuel-note";
+        warn.textContent = "(не хватает)";
         fuelWrap.append(" ", warn);
     }
 
-    hudMetrics.replaceChildren(
+    hudEl.replaceChildren(
         makeItem("Позиция", `[${ship.position.join(", ")}]`),
         makeItem("Скорость", `[${ship.velocity.join(", ")}]`),
-        makeItem("Курс", `${deg.toFixed(0)}° (${ship.direction}/${denom})`),
+        makeItem("Курс", `${deg.toFixed(0)}°`),
         fuelWrap
     );
 }
@@ -346,6 +388,12 @@ function render() {
     renderHud(state, ship);
 }
 
+function commandLabel(command) {
+    if (command === "Move") return "Полёт";
+    if (command === "Rotate") return "Поворот";
+    return command || "Команда";
+}
+
 function connect() {
     const url = new URL("/ws/results", location.href);
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
@@ -354,18 +402,24 @@ function connect() {
         const data = JSON.parse(event.data);
         if (data.type === "ready") {
             channel = data.resultChannelId;
-            $("#connection").textContent = "● В сети";
+            wsConnected = true;
+            updateErrorBanner();
             render();
         } else if (data.type === "commandResult") {
+            const label = commandLabel(pending.get(data.commandId));
             pending.delete(data.commandId);
             const ok = data.status === "succeeded";
-            log(data.commandId, `${data.gameId} · ${ok ? "Выполнено" : data.error?.message || "Ошибка"}`, ok ? "good" : "bad");
+            upsertLog(data.commandId, `${label} · ${ok ? "выполнено" : data.error?.message || "ошибка"}`, ok ? "good" : "bad");
+            render();
         }
     };
     socket.onclose = () => {
         channel = null;
-        $("#connection").textContent = "● Переподключение…";
-        for (const id of pending) log(id, "Связь прервана, результат неизвестен", "bad");
+        wsConnected = false;
+        updateErrorBanner();
+        for (const [id, cmd] of pending) {
+            upsertLog(id, `${commandLabel(cmd)} · связь прервана`, "bad");
+        }
         pending.clear();
         render();
         setTimeout(connect, 2000);
@@ -394,7 +448,7 @@ async function refresh() {
         options(games, ids);
         if (incoming && !transferring) {
             games.value = incoming;
-            log(incoming, `Игра прибыла на сервер ${load.serverId}`, "good");
+            upsertLog(`incoming:${incoming}`, `Игра ${incoming} прибыла на ${load.serverId}`, "good");
         }
         if (requestedGame && list.some(g => g.gameId === requestedGame)) {
             games.value = requestedGame;
@@ -410,11 +464,12 @@ async function refresh() {
             state = null;
             options(ships, []);
         }
-        $("#load").textContent = `Сервер ${load.serverId} · Воркеры: занято ${load.busyExecutors}, свободно ${load.availableExecutors} · очередь ${load.pending}/${load.capacity}`;
+        httpOk = true;
     } catch {
         state = null;
-        $("#load").textContent = "Сервер недоступен. Повторяем запрос…";
+        httpOk = false;
     } finally {
+        updateErrorBanner();
         render();
         setTimeout(refresh, 1000);
     }
@@ -424,7 +479,8 @@ async function sendCommand(command) {
     if (moveButton.disabled) return;
     const commandId = crypto.randomUUID();
     const { gameId, generation } = state;
-    pending.add(commandId);
+    const label = commandLabel(command);
+    pending.set(commandId, command);
     render();
     try {
         const response = await fetch("/commands", {
@@ -433,10 +489,17 @@ async function sendCommand(command) {
                 command, arguments: { objectId: ships.value } })
         });
         const result = await response.json();
-        if (!result.accepted) pending.delete(commandId);
-        log(commandId, `${gameId} · ${command} · HTTP ${response.status} · ${result.accepted ? "Принято" : result.reason}`, result.accepted ? "" : "bad");
+        if (!result.accepted) {
+            pending.delete(commandId);
+            upsertLog(commandId, `${label} · ${result.reason || "отклонено"}`, "bad");
+        } else if (pending.has(commandId)) {
+            upsertLog(commandId, `${label} · отправлено`, "");
+        }
     } catch {
-        log(commandId, "Ответ HTTP не получен, приём неизвестен", "bad");
+        pending.delete(commandId);
+        upsertLog(commandId, `${label} · нет ответа`, "bad");
+    } finally {
+        render();
     }
 }
 
@@ -454,7 +517,7 @@ async function loadPeers() {
     if (!response.ok) throw new Error();
     peers = await response.json();
     options(target, Object.keys(peers));
-    $("#migration").hidden = !target.value;
+    migration.hidden = !target.value;
     render();
 }
 
@@ -463,7 +526,7 @@ transfer.onclick = async () => {
     const gameId = state.gameId;
     const targetServerId = target.value;
     transferring = true;
-    transfer.textContent = "Переносим…";
+    transfer.textContent = "Переносим...";
     render();
     try {
         const response = await fetch("/monitor/transfer", {
@@ -471,16 +534,17 @@ transfer.onclick = async () => {
             body: JSON.stringify({ gameId, targetServerId })
         });
         if (!response.ok) {
-            log(gameId, `Перенос не подтверждён · HTTP ${response.status}`, "bad");
+            upsertLog(`transfer:${gameId}`, `Перенос не подтверждён (HTTP ${response.status})`, "bad");
             return;
         }
         const result = await response.json();
         if (result.status !== "Completed") {
-            log(result.operationId, result.status === "Rejected" ? "Сервер отклонил перенос" : "Статус переноса требует сверки", "bad");
+            upsertLog(result.operationId || `transfer:${gameId}`,
+                result.status === "Rejected" ? "Сервер отклонил перенос" : "Статус переноса требует сверки", "bad");
             return;
         }
         if (!peers[targetServerId]) {
-            log(gameId, `Игра перенесена на ноутбук ${targetServerId}`, "good");
+            upsertLog(`transfer:${gameId}`, `Игра ${gameId} перенесена на ${targetServerId}`, "good");
             state = null;
             return;
         }
@@ -488,7 +552,7 @@ transfer.onclick = async () => {
         destination.searchParams.set("game", gameId);
         location.assign(destination);
     } catch {
-        log(gameId, "Ответ о переносе не получен. Проверьте оба сервера.", "bad");
+        upsertLog(`transfer:${gameId}`, "Ответ о переносе не получен", "bad");
     } finally {
         transferring = false;
         transfer.textContent = "Перенести игру";
@@ -496,6 +560,21 @@ transfer.onclick = async () => {
     }
 };
 
-loadPeers().catch(() => log("Сервер", "Не удалось загрузить список серверов", "bad"));
+document.addEventListener("keydown", event => {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+    const tag = event.target?.tagName;
+    if (tag === "SELECT" || tag === "INPUT" || tag === "TEXTAREA" || tag === "BUTTON" || event.target?.closest?.(".ship-hit")) {
+        return;
+    }
+    if (event.code === "Space" || event.code === "KeyW" || event.code === "ArrowUp") {
+        event.preventDefault();
+        sendCommand("Move");
+    } else if (event.code === "KeyR" || event.code === "ArrowRight") {
+        event.preventDefault();
+        sendCommand("Rotate");
+    }
+});
+
+loadPeers().catch(() => upsertLog("peers", "Не удалось загрузить список серверов", "bad"));
 connect();
 refresh();

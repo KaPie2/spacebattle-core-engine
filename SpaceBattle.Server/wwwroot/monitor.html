@@ -3,91 +3,429 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>SpaceBattle · Игра</title>
+<title>SpaceBattle</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet">
 <style>
-:root{--bg:#060b16;--panel:#0c1526;--surface:#040812;--border:#233552;--control-border:#3b5275;--text:#eef4ff;--muted:#97aecb;--accent:#7cf2d4;--accent-2:#60a5fa;--bad:#ff9e8a}
-*{box-sizing:border-box}
-body{margin:0 auto;max-width:1200px;padding:clamp(14px,2.5vw,28px) 18px;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,sans-serif}
-header,.topbar,.line,.hud-stats{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-header,.line{justify-content:space-between}
-header{margin-bottom:14px}
-.brand{display:flex;align-items:center;gap:10px;color:var(--accent);font-weight:700;letter-spacing:.1em}
-h1{font-size:18px;margin:0;color:var(--text);letter-spacing:normal;font-weight:650}
-.status-pill{font-size:13px;color:var(--muted)}
-.arena-grid{display:grid;grid-template-columns:minmax(0,1fr) 310px;gap:16px;align-items:stretch}
-@media (max-width:920px){.arena-grid{grid-template-columns:1fr}}
-.stage-card,.log-card{background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:14px}
-.stage-card{display:flex;flex-direction:column;gap:12px}
-.topbar{justify-content:space-between}
-.controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-label{display:inline-flex;align-items:center;gap:7px;font-size:14px;color:var(--muted)}
-select,button{min-block-size:38px;padding:6px 12px;border:1px solid var(--control-border);border-radius:8px;font:inherit;color:var(--text);background:var(--surface)}
-button{background:var(--accent);border-color:var(--accent);color:#06101a;font-weight:650;cursor:pointer}
-button.secondary{background:transparent;color:var(--text);border-color:var(--control-border)}
-button:disabled{opacity:.45;cursor:default}
-:where(select,button):focus-visible{outline:3px solid var(--accent-2);outline-offset:2px}
-.space-viewport{position:relative;border:1px solid var(--border);border-radius:12px;background:radial-gradient(circle at 50% 45%,#0f1e38 0%,var(--surface) 100%);overflow:hidden}
-svg#field{display:block;width:100%;height:auto;aspect-ratio:16/10;touch-action:manipulation}
-.ship-hit{cursor:pointer}
-.hud{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--border);font-size:14px}
-.hud-stats{gap:16px}
-.hud-item{display:inline-flex;align-items:center;gap:6px;color:var(--muted)}
-.hud-item strong{color:var(--text);font-weight:600}
-progress{inline-size:74px;block-size:8px;accent-color:var(--accent)}
-progress.low{accent-color:var(--bad)}
-.low-badge{color:var(--bad);font-weight:650}
-.log-card{display:flex;flex-direction:column;gap:10px}
-.log-card h2{font-size:15px;margin:0;color:var(--muted);font-weight:600}
-.meta-line{font-size:12px;color:var(--muted);margin:0}
-ol{list-style:none;padding:0;margin:0;flex:1;max-block-size:460px;overflow-y:auto;scrollbar-gutter:stable}
-li{padding:10px 0;border-top:1px solid var(--border);font-size:13px;overflow-wrap:anywhere}
-small,time{color:var(--muted)}
-small{display:block;font:11px monospace;margin-top:4px;opacity:.85}
-[data-kind=bad]{color:var(--bad)}
-[data-kind=good]{color:var(--accent)}
-@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+:root {
+  color-scheme: dark;
+  --bg: #070b12;
+  --surface: #0b111c;
+  --surface-raised: #101826;
+  --arena-top: #0c1628;
+  --arena-bottom: #05080f;
+  --border: #233046;
+  --control-border: #566f94;
+  --text: #eef3fa;
+  --muted: #9eb0c9;
+  --accent: #f3a83b;
+  --accent-hover: #f7ba5e;
+  --accent-ink: #09101a;
+  --vector: #58b4ff;
+  --good: #5ce0b8;
+  --bad: #ff8a7a;
+  --focus-ring: #7ec4ff;
+
+  --font-display: "Space Grotesk", system-ui, -apple-system, sans-serif;
+  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
+
+  --text-lg: 1.0625rem;
+  --text-base: 0.9375rem;
+  --text-sm: 0.8125rem;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0;
+  min-block-size: 100dvb;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--text-base);
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  display: flex;
+  flex-direction: column;
+}
+
+.shell {
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 19rem;
+  min-block-size: 0;
+}
+
+.arena-pane {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  background: var(--bg);
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0.75rem 1.75rem;
+  flex-wrap: wrap;
+  min-block-size: 3.75rem;
+  padding: 0.625rem clamp(1rem, 2.5vw, 1.75rem);
+  background: var(--surface);
+  border-block-end: 1px solid var(--border);
+}
+
+h1.brand {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: var(--accent);
+}
+
+.control-group {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--muted);
+}
+
+select,
+button {
+  min-block-size: 2.5rem;
+  padding: 0.4375rem 0.9375rem;
+  border-radius: 0.5rem;
+  font-family: inherit;
+  font-size: var(--text-base);
+  line-height: 1.2;
+  transition:
+    background-color 150ms var(--ease-out),
+    border-color 150ms var(--ease-out),
+    color 150ms var(--ease-out),
+    transform 120ms var(--ease-out);
+}
+
+select {
+  border: 1px solid var(--control-border);
+  background: var(--surface-raised);
+  color: var(--text);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+select:hover:not(:disabled) {
+  border-color: var(--text);
+}
+
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+button.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+button.secondary {
+  background: transparent;
+  border-color: var(--control-border);
+  color: var(--text);
+}
+
+button.secondary:hover:not(:disabled) {
+  border-color: var(--vector);
+  background: rgba(88, 180, 255, 0.08);
+}
+
+button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+button:disabled,
+select:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+:where(select, button, .ship-hit):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.error-banner {
+  margin: 0;
+  padding: 0.5rem clamp(1rem, 2.5vw, 1.75rem);
+  background: rgba(255, 138, 122, 0.12);
+  border-block-end: 1px solid rgba(255, 138, 122, 0.35);
+  color: var(--bad);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.viewport-stage {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(0.625rem, 1.5vw, 1.125rem) clamp(1rem, 2.5vw, 1.75rem);
+  background: radial-gradient(circle at 50% 45%, var(--arena-top) 0%, var(--arena-bottom) 100%);
+  min-block-size: 20rem;
+}
+
+svg#field {
+  display: block;
+  inline-size: 100%;
+  max-block-size: 74dvb;
+  block-size: auto;
+  aspect-ratio: 16 / 10;
+  touch-action: manipulation;
+  user-select: none;
+}
+
+.ship-hit {
+  cursor: pointer;
+}
+
+.hud-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem 1.75rem;
+  flex-wrap: wrap;
+  padding: 0.875rem clamp(1rem, 2.5vw, 1.75rem);
+  background: var(--surface);
+  border-block-start: 1px solid var(--border);
+}
+
+.hud-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--muted);
+  font-size: var(--text-base);
+}
+
+.hud-item strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+progress {
+  inline-size: 5.5rem;
+  block-size: 0.5rem;
+  accent-color: var(--good);
+}
+
+progress.low {
+  accent-color: var(--bad);
+}
+
+.low-fuel-note {
+  color: var(--bad);
+  font-weight: 600;
+}
+
+.telemetry-rail {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  background: var(--surface);
+  border-inline-start: 1px solid var(--border);
+}
+
+.rail-header {
+  display: flex;
+  align-items: center;
+  min-block-size: 3.75rem;
+  padding: 0.625rem 1.125rem;
+  border-block-end: 1px solid var(--border);
+}
+
+.rail-header h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.event-feed {
+  list-style: none;
+  padding: 0.25rem 1.125rem 1rem;
+  margin: 0;
+  flex: 1 1 auto;
+  min-block-size: 12rem;
+  max-block-size: 80dvb;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+}
+
+.event-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-block: 0.625rem;
+  border-block-end: 1px solid var(--border);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.event-row:last-child {
+  border-block-end: none;
+}
+
+.event-title {
+  font-weight: 500;
+}
+
+time {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+[data-kind="bad"] .event-title {
+  color: var(--bad);
+}
+
+[data-kind="good"] .event-title {
+  color: var(--good);
+}
+
+@media (max-width: 960px) {
+  .topbar {
+    padding: 0.75rem 1rem;
+  }
+
+  h1.brand {
+    flex: 1 1 100%;
+  }
+
+  .topbar .control-group {
+    flex: 1 1 100%;
+  }
+
+  .topbar .field-label {
+    flex: 1 1 0;
+    justify-content: space-between;
+  }
+
+  .topbar select {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+  }
+
+  .topbar button {
+    flex: 1 1 0;
+  }
+
+  .shell {
+    grid-template-columns: 1fr;
+  }
+
+  .telemetry-rail {
+    border-inline-start: none;
+    border-block-start: 1px solid var(--border);
+  }
+
+  .rail-header {
+    min-block-size: 3rem;
+    padding-inline: 1rem;
+  }
+
+  .event-feed {
+    padding-inline: 1rem;
+    max-block-size: 18rem;
+  }
+}
+
+@media (forced-colors: active) {
+  button.primary {
+    border: 2px solid ButtonText;
+  }
+
+  .topbar,
+  .hud-bar,
+  .telemetry-rail,
+  .rail-header,
+  .event-row {
+    border-color: CanvasText;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
 </style>
 </head>
 <body>
-<header>
-  <div class="brand"><span>◈ SPACEBATTLE</span><h1>Игровая арена</h1></div>
-  <span id="connection" class="status-pill" role="status">Подключение…</span>
-</header>
-
-<main class="arena-grid">
-  <section class="stage-card" aria-label="Игровое поле">
+<main class="shell">
+  <section class="arena-pane" aria-label="Игровое поле">
     <form id="command-form" class="topbar">
-      <div class="controls">
-        <label for="games">Игра <select id="games"></select></label>
-        <label for="ships">Корабль <select id="ships"></select></label>
+      <h1 class="brand">SpaceBattle</h1>
+      <div class="control-group">
+        <label class="field-label" for="games">Игра <select id="games"></select></label>
+        <label class="field-label" for="ships">Корабль <select id="ships"></select></label>
       </div>
-      <div class="controls">
-        <button id="move-btn" type="submit" disabled>Лететь (Move)</button>
-        <button id="rotate-btn" type="button" class="secondary" disabled>Повернуть (Rotate)</button>
+      <div class="control-group">
+        <button id="move-btn" type="submit" class="primary" disabled>Лететь</button>
+        <button id="rotate-btn" type="button" class="secondary" disabled>Повернуть</button>
+      </div>
+      <div id="migration" class="control-group" hidden>
+        <label class="field-label" for="target">Сервер назначения <select id="target"></select></label>
+        <button id="transfer" type="button" class="secondary" disabled>Перенести игру</button>
       </div>
     </form>
-    <div id="migration" hidden>
-      <label>Сервер назначения <select id="target"></select></label>
-      <button id="transfer" type="button" class="secondary" disabled>Перенести игру</button>
-    </div>
 
-    <div class="space-viewport">
-      <svg id="field" viewBox="0 0 640 400" role="img" aria-labelledby="field-title state">
-        <title id="field-title">Космическое поле боя: положение, курс, вектор полёта и топливо кораблей</title>
+    <p id="connection-error" class="error-banner" role="alert" hidden></p>
+
+    <div class="viewport-stage">
+      <svg id="field" viewBox="0 0 640 400" role="img" aria-labelledby="field-title">
+        <title id="field-title">Космическое поле: положение, курс, вектор полёта и топливо кораблей</title>
       </svg>
     </div>
 
-    <div id="hud" class="hud" aria-live="polite">
-      <p id="state" class="meta-line">Ожидание данных корабля…</p>
-      <div id="hud-metrics" class="hud-stats"></div>
-    </div>
+    <div id="hud" class="hud-bar" aria-live="polite"></div>
   </section>
 
-  <aside class="log-card" aria-labelledby="events-heading">
-    <h2 id="events-heading">Ход боя</h2>
-    <p id="load" class="meta-line">Ожидание сервера…</p>
-    <p id="empty" class="meta-line">Отправь команду кораблю, чтобы увидеть ход игры.</p>
-    <ol aria-live="polite"></ol>
+  <aside class="telemetry-rail" aria-labelledby="events-heading">
+    <div class="rail-header">
+      <h2 id="events-heading">Команды</h2>
+    </div>
+    <ol class="event-feed" aria-live="polite"></ol>
   </aside>
 </main>
 
