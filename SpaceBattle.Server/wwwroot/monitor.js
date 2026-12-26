@@ -46,6 +46,7 @@ let channel, state, knownGames;
 let peers = {};
 let transferring = false;
 let requestedGame = new URLSearchParams(location.search).get("game");
+let exportsInProgress = {};
 let wsConnected = false;
 let httpOk = false;
 let initialDialogShown = false;
@@ -748,7 +749,10 @@ function render() {
         input.disabled = !enabled;
     }
 
-    transfer.disabled = !Boolean(!transferring && channel && ship && state.accepting && state.gameId === games.value) || !target.value || pending.size > 0;
+    const resolving = Boolean(exportsInProgress[games.value]);
+    if (!transferring) transfer.textContent = resolving ? "Сверить перенос" : "Перенести игру";
+    const canTransfer = channel && ship && state.accepting && state.gameId === games.value;
+    transfer.disabled = transferring || (!resolving && (!canTransfer || !target.value || pending.size > 0));
     games.disabled = target.disabled = transferring;
     modeButton.disabled = !state;
     exitButton.disabled = !state || finished;
@@ -838,7 +842,10 @@ async function get(path) {
 
 async function refresh() {
     try {
-        const [load, list] = await Promise.all([get("/workers"), get("/games")]);
+        const [load, list, waiting] = await Promise.all([
+            get("/workers"), get("/games"), target.value ? get("/monitor/pending").catch(() => ({})) : {}
+        ]);
+        exportsInProgress = waiting;
         const ids = list.map(g => g.gameId);
         const incoming = knownGames && ids.find(id => !knownGames.has(id));
         knownGames = new Set(ids);
@@ -1023,32 +1030,37 @@ async function loadPeers() {
 
 transfer.onclick = async () => {
     if (transfer.disabled) return;
-    const gameId = state.gameId;
+    const gameId = games.value;
+    const operationId = exportsInProgress[gameId];
     const targetServerId = target.value;
     transferring = true;
-    transfer.textContent = "Переносим...";
+    transfer.textContent = operationId ? "Сверяем..." : "Переносим...";
     render();
     try {
-        const response = await fetch("/monitor/transfer", {
+        const path = operationId ? "/monitor/resolve/" + encodeURIComponent(operationId) : "/monitor/transfer";
+        const response = await fetch(path, {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ gameId, targetServerId })
         });
         if (!response.ok) {
-            upsertLog(`transfer:${gameId}`, `Перенос не подтверждён (HTTP ${response.status})`, "bad");
+            const reason = response.status === 502 ? await response.text() :
+                response.status === 504 ? "Сервер не ответил вовремя. Проверьте связь между ноутбуками" :
+                `Перенос не подтверждён (HTTP ${response.status})`;
+            upsertLog(`transfer:${gameId}`, reason, "bad");
             return;
         }
         const result = await response.json();
         if (result.status !== "Completed") {
             upsertLog(result.operationId || `transfer:${gameId}`,
-                result.status === "Rejected" ? "Сервер отклонил перенос" : "Статус переноса требует сверки", "bad");
+                result.status === "Rejected" ? "Игра осталась на этом сервере" : "Проверьте связь и нажмите «Сверить перенос»", "bad");
             return;
         }
-        if (!peers[targetServerId]) {
-            upsertLog(`transfer:${gameId}`, `Игра ${gameId} перенесена на ${targetServerId}`, "good");
+        if (!peers[result.targetServerId]) {
+            upsertLog(`transfer:${gameId}`, `Игра ${gameId} перенесена на ${result.targetServerId}`, "good");
             state = null;
             return;
         }
-        const destination = new URL("/monitor.html", peers[targetServerId]);
+        const destination = new URL("/monitor.html", peers[result.targetServerId]);
         destination.searchParams.set("game", gameId);
         location.assign(destination);
     } catch {

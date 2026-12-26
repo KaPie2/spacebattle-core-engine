@@ -28,16 +28,35 @@ public static class MigrationEndpoints
             var peers = settings.Peers.Where(p => laptops || new Uri(p.Value).IsLoopback)
                 .ToDictionary(p => p.Key, p => laptops ? "" : p.Value);
             transfers.MapGet("/monitor/peers", () => Results.Ok(peers));
-            transfers.MapPost("/monitor/transfer", async Task<IResult> (HttpContext context, TransferRequest request) =>
+            transfers.MapGet("/monitor/pending", () => Results.Ok(service.PendingExports()));
+            var monitor = transfers.MapGroup("/monitor");
+            monitor.AddEndpointFilter(async (call, next) =>
             {
+                var context = call.HttpContext;
                 var http = context.Request;
                 var remote = context.Connection.RemoteIpAddress;
                 if (remote is null || !System.Net.IPAddress.IsLoopback(remote) ||
-                    http.Host.Host != "127.0.0.1" || http.Headers.Origin.ToString() != $"{http.Scheme}://{http.Host}" ||
-                    string.IsNullOrEmpty(request.TargetServerId) || !peers.ContainsKey(request.TargetServerId))
+                    http.Host.Host != "127.0.0.1" || http.Headers.Origin.ToString() != $"{http.Scheme}://{http.Host}")
                     return Results.StatusCode(403);
-                return await Start(request);
+                try { return await next(call); }
+                catch (IOException error) when (error.InnerException is HttpRequestException failure)
+                {
+                    var reason = failure.StatusCode == System.Net.HttpStatusCode.Unauthorized
+                        ? "Сервер отклонил ключ подключения"
+                        : failure.HttpRequestError == HttpRequestError.SecureConnectionError
+                            ? "Ошибка HTTPS. Проверьте код подключения и время на ноутбуках"
+                            : "Нет связи со вторым сервером. Проверьте Wi-Fi и порт 5443";
+                    return Results.Text(reason, statusCode: 502);
+                }
             });
+            monitor.MapPost("/transfer", async Task<IResult> (TransferRequest request) =>
+            {
+                if (string.IsNullOrEmpty(request.TargetServerId) || !peers.ContainsKey(request.TargetServerId))
+                    return Results.BadRequest();
+                return Results.Json(await service.TransferFromMonitorAsync(request.GameId, request.TargetServerId));
+            });
+            monitor.MapPost("/resolve/{operationId}", async (string operationId) =>
+                Results.Json(await service.ResolveFromMonitorAsync(operationId)));
         }
 
         var routes = transfers.MapGroup("/internal/transfers");

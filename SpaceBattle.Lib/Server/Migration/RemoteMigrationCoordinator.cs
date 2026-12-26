@@ -29,7 +29,11 @@ public sealed class RemoteMigrationCoordinator(IMigrationSourceGameHost source, 
         finally { operation.Gate.Release(); }
     }
 
-    public async Task<MigrationResult> ReconcileAsync(string id, CancellationToken token)
+    public Task<MigrationResult> ReconcileAsync(string id, CancellationToken token) =>
+        ReconcileAsync(id, token, transport.QueryStatusAsync);
+
+    public async Task<MigrationResult> ReconcileAsync(string id, CancellationToken token,
+        Func<string, string, CancellationToken, Task<RemoteOperationLookupStatus>> lookup)
     {
         var operation = _operations[id];
         await operation.Gate.WaitAsync(token);
@@ -37,7 +41,7 @@ public sealed class RemoteMigrationCoordinator(IMigrationSourceGameHost source, 
         {
             var result = operation.Result;
             if (result.Status != MigrationStatus.Indeterminate) return result;
-            var status = await transport.QueryStatusAsync(result.TargetServerId, id, token);
+            var status = await lookup(result.TargetServerId, id, token);
             return Apply(operation, result.Reconcile(status));
         }
         catch (Exception error) when (IsUncertain(error)) { return operation.Result; }

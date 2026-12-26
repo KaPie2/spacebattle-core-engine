@@ -2,6 +2,8 @@
 
 На базе `a8a8721` в ветке `feature/game-visualization` добавлены настройка правил в UI перед началом игры, здоровье кораблей (`Health`/`MaxHealth`), стрельба (`Fire` / `Ship.Fire`), условия победы/поражения и кнопка выхода из игры (`POST /games/{id}/exit`).
 
+На базе 9d33ddd монитор проверяет доступность получателя до паузы и предлагает сверку незавершённых операций. При сверке получатель подтверждает уже принятую игру либо закрывает операцию для запоздалого пакета. Вторая попытка запуска игры допустима только после подтверждения отказа. Прошли 16 целевых тестов и перенос двух кораблей A → B → A в отдельных локальных процессах. Для проверки на ноутбуках нужны запущенные процессы одной сессии.
+
 ## Запрос и результат
 
 - **Здоровье, стрельба и правила до старта:** [Ship.cs](../../SpaceBattle.Lib/GameObjects/Ship.cs), [ShipSnapshot.cs](../../SpaceBattle.Lib/GameObjects/ShipSnapshot.cs), [ShipRulePolicies.cs](../../SpaceBattle.Lib/Commands/ShipRulePolicies.cs) (`FindBeamTarget`), [RegisterIoCDependencyShip.cs](../../SpaceBattle.Lib/IoC/RegisterIoCDependencyShip.cs) (`Ship.Fire` / `TransactionalFireCommand`), [GameRulesAndCommands.cs](../../SpaceBattle.Lib/Server/GameRulesAndCommands.cs), [ServerSnapshotContracts.cs](../../SpaceBattle.Lib/Server/Snapshots/ServerSnapshotContracts.cs), [ServerSnapshotBuilders.cs](../../SpaceBattle.Lib/Server/Snapshots/ServerSnapshotBuilders.cs), [GameServerOptions.cs](../../SpaceBattle.Server/Configuration/GameServerOptions.cs), [rules.txt](../../SpaceBattle.Server/rules.txt), [appsettings.json](../../SpaceBattle.Server/appsettings.json).

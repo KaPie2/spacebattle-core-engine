@@ -66,6 +66,23 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
         return await _coordinator.ReconcileAsync(operationId, deadline.Token);
     }
 
+    public async Task<MigrationResult> TransferFromMonitorAsync(string gameId, string target)
+    {
+        using var deadline = new CancellationTokenSource(_timeout);
+        // Check the authenticated channel before stopping the game or its bot.
+        await _transport.QueryStatusAsync(target, Guid.NewGuid().ToString("N"), deadline.Token);
+        var result = await TransferAsync(gameId, target);
+        return result.Status == MigrationStatus.Indeterminate
+            ? await ReconcileAsync(result.OperationId)
+            : result;
+    }
+
+    public async Task<MigrationResult> ResolveFromMonitorAsync(string operationId)
+    {
+        using var deadline = new CancellationTokenSource(_timeout);
+        return await _coordinator.ReconcileAsync(operationId, deadline.Token, _transport.ResolveAsync);
+    }
+
     public async Task<GameMigrationPackage> PrepareExportAsync(string gameId, string target, string operationId,
         CancellationToken token)
     {

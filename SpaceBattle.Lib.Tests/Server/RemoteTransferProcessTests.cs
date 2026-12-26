@@ -16,6 +16,40 @@ public sealed class RemoteTransferProcessTests
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
 
     [Fact]
+    public async Task Monitor_UnreachablePeer_LeavesGamePlayable()
+    {
+        await using var source = await Node.Start("A", new() { ["B"] = "http://127.0.0.1:1" }, true, localMonitor: true);
+        source.Client.DefaultRequestHeaders.Add("Origin", source.Url);
+        using var response = await source.Client.PostAsJsonAsync("/monitor/transfer", new TransferRequest("game-1", "B"));
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.Empty((await source.Client.GetFromJsonAsync<Dictionary<string, string>>("/monitor/pending"))!);
+        using var command = await source.Client.PostAsJsonAsync("/commands", Move("game-1", "after-failure"));
+        Assert.Equal(HttpStatusCode.Accepted, command.StatusCode);
+        await source.WaitFor("commandId=after-failure, position=[1,2]");
+    }
+
+    [Fact]
+    public async Task Monitor_MissingDelivery_ResumesOnlyAfterReceiverRejectsLatePackage()
+    {
+        await using var relay = WebApplication.CreateBuilder().Build();
+        relay.MapGet("/internal/transfers/{id}", () => Results.Json(RemoteOperationLookupStatus.NotFound));
+        relay.MapPost("/internal/transfers", () => Results.StatusCode(504));
+        relay.MapPost("/internal/transfers/{id}/resolve", () => Results.Json(RemoteOperationLookupStatus.Rejected));
+        relay.Urls.Add("http://127.0.0.1:0");
+        await relay.StartAsync();
+        await using var source = await Node.Start("A", new() { ["B"] = relay.Urls.Single() }, true, localMonitor: true);
+        source.Client.DefaultRequestHeaders.Add("Origin", source.Url);
+        using var response = await source.Client.PostAsJsonAsync("/monitor/transfer", new TransferRequest("game-1", "B"));
+        Assert.Equal(MigrationStatus.Indeterminate, (await response.Content.ReadFromJsonAsync<MigrationResult>())!.Status);
+        var pending = await source.Client.GetFromJsonAsync<Dictionary<string, string>>("/monitor/pending");
+        using var resolved = await source.Client.PostAsync("/monitor/resolve/" + pending!["game-1"], null);
+        Assert.Equal(MigrationStatus.Rejected, (await resolved.Content.ReadFromJsonAsync<MigrationResult>())!.Status);
+        using var command = await source.Client.PostAsJsonAsync("/commands", Move("game-1", "resumed-monitor"));
+        Assert.Equal(HttpStatusCode.Accepted, command.StatusCode);
+        await source.WaitFor("commandId=resumed-monitor, position=[1,2]");
+    }
+
+    [Fact]
     public async Task LocalMonitor_RequiresSameOrigin_AndMovesGameToSelectedPeer()
     {
         await using var target = await Node.Start("B", new() { ["A"] = "http://127.0.0.1:1" }, false);
