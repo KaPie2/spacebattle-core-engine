@@ -364,6 +364,7 @@ public sealed class GameModeRegistry
 
     private readonly ConcurrentDictionary<string, GameSlotState> _slots = new(StringComparer.Ordinal);
     private readonly GameServerOptions _options;
+    internal object GameGate => _options.GameGate;
     private readonly ConfiguredGameFactory _factory;
     private readonly CommandSubmissionService _submissions;
 
@@ -392,10 +393,7 @@ public sealed class GameModeRegistry
     public GameModeViewDto SetMode(string gameId, SetGameModeRequestDto request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (!ModeFactories.TryGetValue(request.Mode ?? string.Empty, out var createState))
-            throw new ArgumentException("Unknown mode. Expected 'realtime' or 'programmed'.");
-
-        var nextState = createState(string.IsNullOrWhiteSpace(request.Opponent) ? "manual" : request.Opponent);
+        var nextState = CreateMode(new(request.Mode, request.Opponent));
         var slot = GetOrCreateSlot(gameId);
         lock (slot.Gate)
         {
@@ -452,21 +450,42 @@ public sealed class GameModeRegistry
     public GameProgramResponseDto StartProgram(string gameId, GameProgramRequestDto request)
     {
         var slot = GetOrCreateSlot(gameId);
-        lock (slot.Gate)
+        lock (_options.GameGate)
         {
-            return slot.State.StartProgram(slot.Context, request);
+            lock (slot.Gate) return slot.State.StartProgram(slot.Context, request);
         }
     }
 
-    public void StopGame(string gameId)
+    internal static IGameModeState CreateMode(GameModeSnapshotDto mode)
     {
-        if (!_slots.TryGetValue(gameId, out var slot)) return;
+        if (!ModeFactories.TryGetValue(mode.Name ?? string.Empty, out var createState))
+            throw new ArgumentException("Unknown mode. Expected 'realtime' or 'programmed'.");
+        return createState(string.IsNullOrWhiteSpace(mode.Opponent) ? "manual" : mode.Opponent);
+    }
+
+    internal GameModeSnapshotDto PauseForExport(string gameId)
+    {
+        var slot = GetOrCreateSlot(gameId);
         lock (slot.Gate)
         {
+            if (slot.State.ProgramRunning)
+                throw new InvalidOperationException("Wait for the current program to finish.");
             slot.State.Exit(slot.Context);
-            slot.State = new RealtimeGameModeState("manual");
+            return new(slot.State.Name, slot.State.Opponent);
         }
     }
+
+    internal void Resume(string gameId, IGameModeState? imported = null)
+    {
+        var slot = GetOrCreateSlot(gameId);
+        lock (slot.Gate)
+        {
+            if (imported is not null) slot.State = imported;
+            slot.State.Enter(slot.Context);
+        }
+    }
+
+    internal void Detach(string gameId) => _slots.TryRemove(gameId, out _);
 
     public void StopAll()
     {

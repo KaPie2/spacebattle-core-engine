@@ -41,6 +41,7 @@ public static class MigrationEndpoints
                 try { return await next(call); }
                 catch (IOException error) when (error.InnerException is HttpRequestException failure)
                 {
+                    app.Logger.LogWarning(error, "Monitor transfer failed");
                     var reason = failure.StatusCode == System.Net.HttpStatusCode.Unauthorized
                         ? "Сервер отклонил ключ подключения"
                         : failure.HttpRequestError == HttpRequestError.SecureConnectionError

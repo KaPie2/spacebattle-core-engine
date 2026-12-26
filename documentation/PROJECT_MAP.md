@@ -134,6 +134,8 @@ flowchart LR
 
 ## П4. Межсерверный перенос
 
+- [Монитор](../SpaceBattle.Server/wwwroot/monitor.js) использует exportTarget из [состояния](../SpaceBattle.Server/Http/StateEndpoints.cs) для повторной сверки. [Реестр режимов](../SpaceBattle.Server/Modes/GameModeState.cs) приостанавливает режим на время экспорта. [Пакет](../SpaceBattle.Lib/Server/Migration/RemoteMigrationContracts.cs) переносит режим и соперника.
+
 - [ServerTransfers](../SpaceBattle.Lib/Server/Runtime/ServerTransfers.cs) отвечает за паузу, снятие назначения и установку сессии. [Координатор](../SpaceBattle.Lib/Server/Migration/RemoteMigrationCoordinator.cs) применяет подтверждение и результат сверки.
 - [ServerMigrationService](../SpaceBattle.Server/Migration/ServerMigrationService.cs) связывает состояние Ship с локальными маршрутами и решениями получателя. [Внутренние маршруты](../SpaceBattle.Server/Migration/MigrationEndpoints.cs) и [HTTP-клиент](../SpaceBattle.Server/Migration/HttpMigrationTransport.cs) подключаются в Program.
 - [ServerExportTests](../SpaceBattle.Lib.Tests/Server/ServerExportTests.cs) проверяют балансировку, supervisor и снимок. [RemoteTransferProcessTests](../SpaceBattle.Lib.Tests/Server/RemoteTransferProcessTests.cs) запускают процессы и моделируют потерю подтверждения.

@@ -16,7 +16,7 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
     private readonly int _timeout;
     private readonly GameModeRegistry? _modes;
     private readonly Dictionary<string, string> _moved = new();
-    private readonly Dictionary<string, string> _exporting = new();
+    private readonly Dictionary<string, (string Id, string Target)> _exporting = new();
     private readonly Dictionary<string, (byte[] Fingerprint, RemoteMigrationAck Ack)> _decisions = new();
     private readonly SemaphoreSlim _forwarding;
     private bool _stopping;
@@ -33,7 +33,8 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
         _submissions = submissions;
         _transport = transport;
         _modes = modes;
-        _coordinator = new(this, transport);
+        _coordinator = new(this, transport, (result, error) =>
+            Console.Error.WriteLine($"Transfer {result.OperationId} game={result.GameId} target={result.TargetServerId}: {error}"));
         _timeout = settings.TimeoutMilliseconds;
         _forwarding = new(options.LateCommandCapacity, options.LateCommandCapacity);
     }
@@ -51,6 +52,37 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
                 throw new InvalidOperationException("Cannot save a server with an unresolved migration.");
     }
 
+    public string? ExportTarget(string gameId)
+    {
+        lock (Gate) return _exporting.TryGetValue(gameId, out var operation) ? operation.Target : null;
+    }
+
+    public async Task<MigrationResult> TransferFromMonitorAsync(string gameId, string target)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
+        string? id = null;
+        lock (Gate)
+        {
+            if (_exporting.TryGetValue(gameId, out var pending))
+            {
+                if (pending.Target != target) throw new InvalidOperationException(SubmissionReasons.Migrating);
+                id = pending.Id;
+            }
+        }
+
+        if (id is null)
+        {
+            // Check the authenticated path before stopping the bot or closing command intake.
+            await _transport.QueryStatusAsync(target, Guid.NewGuid().ToString("N"), CancellationToken.None);
+            var result = await TransferAsync(gameId, target);
+            if (result.Status != MigrationStatus.Indeterminate) return result;
+            id = result.OperationId;
+        }
+
+        using var deadline = new CancellationTokenSource(_timeout);
+        return await _coordinator.ReconcileAsync(id, deadline.Token, _transport.QueryStatusAsync, retryMissing: true);
+    }
+
     public async Task<MigrationResult> TransferAsync(string gameId, string target)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
@@ -64,17 +96,6 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
     {
         using var deadline = new CancellationTokenSource(_timeout);
         return await _coordinator.ReconcileAsync(operationId, deadline.Token);
-    }
-
-    public async Task<MigrationResult> TransferFromMonitorAsync(string gameId, string target)
-    {
-        using var deadline = new CancellationTokenSource(_timeout);
-        // Check the authenticated channel before stopping the game or its bot.
-        await _transport.QueryStatusAsync(target, Guid.NewGuid().ToString("N"), deadline.Token);
-        var result = await TransferAsync(gameId, target);
-        return result.Status == MigrationStatus.Indeterminate
-            ? await ReconcileAsync(result.OperationId)
-            : result;
     }
 
     public async Task<MigrationResult> ResolveFromMonitorAsync(string operationId)
@@ -91,18 +112,21 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
         {
             if (_stopping) throw new InvalidOperationException(SubmissionReasons.ServerStopped);
             game = _options.Games.SingleOrDefault(g => g.Id == gameId) ?? throw new KeyNotFoundException(gameId);
-            if (!_exporting.TryAdd(gameId, operationId)) throw new InvalidOperationException(SubmissionReasons.Migrating);
+            if (!_exporting.TryAdd(gameId, (operationId, target))) throw new InvalidOperationException(SubmissionReasons.Migrating);
         }
         var paused = false;
+        GameModeSnapshotDto? mode = null;
         try
         {
-            _modes?.StopGame(gameId);
+            mode = _modes?.PauseForExport(gameId);
             await _runtime.PauseForExportAsync(gameId, operationId, token);
             paused = true;
             var state = _games.CaptureDrained(gameId);
             token.ThrowIfCancellationRequested();
+            // Keep the original payload (and duplicate fingerprint) for the default mode.
             return new(operationId, gameId, _options.ServerId, target, game.Generation, state,
-                ServerSnapshotReader.SupportedFormatVersion);
+                ServerSnapshotReader.SupportedFormatVersion,
+                mode is { Name: "realtime", Opponent: "manual" } ? null : mode);
         }
         catch
         {
@@ -110,6 +134,7 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
             {
                 if (paused) _runtime.FinishExport(gameId, operationId, false);
                 _exporting.Remove(gameId);
+                if (mode is not null) _modes!.Resume(gameId);
             }
             throw;
         }
@@ -121,6 +146,7 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
         {
             _runtime.FinishExport(gameId, operationId, false);
             _exporting.Remove(gameId);
+            _modes?.Resume(gameId);
         }
     }
 
@@ -130,6 +156,7 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
         {
             _runtime.FinishExport(gameId, operationId, true);
             _games.Detach(gameId);
+            _modes?.Detach(gameId);
             _options.Games.RemoveAll(game => game.Id == gameId);
             _moved[gameId] = target;
             _exporting.Remove(gameId);
@@ -170,7 +197,7 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
 
     public IReadOnlyDictionary<string, string> PendingExports()
     {
-        lock (Gate) return new Dictionary<string, string>(_exporting);
+        lock (Gate) return _exporting.ToDictionary(pair => pair.Key, pair => pair.Value.Id);
     }
 
     public RemoteOperationLookupStatus Status(string operationId)
@@ -195,6 +222,7 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
 
     private void Activate(GameMigrationPackage package)
     {
+        var mode = GameModeRegistry.CreateMode(package.Mode ?? new("realtime", "manual"));
         var validator = new ServerSnapshotValidatorBuilder();
         validator.BeginServer(package.FormatVersion, 0);
         validator.BeginGame(package.GameId, package.Generation, _options.ServerId);
@@ -216,6 +244,7 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
         _validator.SetGeneration(game);
         _options.Games.Add(game);
         _moved.Remove(game.Id);
+        _modes?.Resume(game.Id, mode);
     }
 
     public CommandAcceptedResponseDto SubmitForwarded(RemoteCommandEnvelope request)

@@ -59,7 +59,7 @@ if (demoCertificate is not null)
     });
 }
 if (migration is not null) MigrationEndpoints.Map(app, settings!, migration);
-app.MapModes(runtime, modes);
-app.MapState(runtime, options, games, modes);
+app.MapModes(runtime, modes, migration);
+app.MapState(runtime, options, games, modes, migration);
 app.UseStaticFiles();
 await app.RunAsync();

@@ -62,13 +62,69 @@ public sealed class RemoteTransferProcessTests
         Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
         source.Client.DefaultRequestHeaders.Remove("Origin");
         source.Client.DefaultRequestHeaders.Add("Origin", source.Url);
+        using var mode = await source.Client.PostAsJsonAsync("/games/game-1/mode", new SetGameModeRequestDto("programmed", "bot"));
+        mode.EnsureSuccessStatusCode();
         using var moved = await source.Client.PostAsJsonAsync("/monitor/transfer", request);
         Assert.Equal(MigrationStatus.Completed, (await moved.Content.ReadFromJsonAsync<MigrationResult>())!.Status);
+        var state = await target.Client.GetFromJsonAsync<JsonElement>("/games/game-1/state");
+        Assert.Equal("programmed", state.GetProperty("mode").GetProperty("name").GetString());
+        Assert.Equal("bot", state.GetProperty("mode").GetProperty("opponent").GetString());
         using var removed = await source.Client.GetAsync("/games/game-1/state");
         Assert.Equal(HttpStatusCode.NotFound, removed.StatusCode);
         using var command = await target.Client.PostAsJsonAsync("/commands", Move("game-1", "after-monitor"));
         Assert.Equal(HttpStatusCode.Accepted, command.StatusCode);
         await target.WaitFor("commandId=after-monitor, position=[1,2]");
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task Monitor_RecoversLostReplyOrLostPackage_WithSameOperation(bool delivered, bool loseLookup)
+    {
+        await using var relay = WebApplication.CreateBuilder().Build();
+        await using var target = await Node.Start("B", new() { ["A"] = "http://127.0.0.1:1" }, false);
+        target.Client.DefaultRequestHeaders.Add("X-Migration-Key", Key);
+        var sends = new ConcurrentQueue<string>();
+        var lookupFailures = loseLookup ? 1 : 0;
+        relay.MapGet("/internal/transfers/{id}", async (string id) =>
+        {
+            if (sends.Contains(id) && Interlocked.Exchange(ref lookupFailures, 0) == 1) return Results.StatusCode(504);
+            return Results.Json(await target.Client.GetFromJsonAsync<RemoteOperationLookupStatus>($"/internal/transfers/{id}"));
+        });
+        relay.MapPost("/internal/transfers", async (GameMigrationPackage package) =>
+        {
+            sends.Enqueue(package.OperationId);
+            if (!delivered && sends.Count == 1) return Results.StatusCode(504);
+            using var response = await target.Client.PostAsJsonAsync("/internal/transfers", package);
+            response.EnsureSuccessStatusCode();
+            if (delivered) return Results.StatusCode(504);
+            return Results.Json(await response.Content.ReadFromJsonAsync<RemoteMigrationAck>());
+        });
+        relay.Urls.Add("http://127.0.0.1:0");
+        await relay.StartAsync();
+        await using var source = await Node.Start("A", new() { ["B"] = relay.Urls.Single() }, true, localMonitor: true);
+        source.Client.DefaultRequestHeaders.Add("Origin", source.Url);
+        using var response = await source.Client.PostAsJsonAsync("/monitor/transfer", new TransferRequest("game-1", "B"));
+        var result = await response.Content.ReadFromJsonAsync<MigrationResult>();
+        if (loseLookup)
+        {
+            Assert.Equal(MigrationStatus.Indeterminate, result!.Status);
+            var paused = await source.Client.GetFromJsonAsync<JsonElement>("/games/game-1/state");
+            Assert.Equal("B", paused.GetProperty("exportTarget").GetString());
+            using var change = await source.Client.PostAsJsonAsync("/games/game-1/mode", new SetGameModeRequestDto("realtime"));
+            Assert.Equal(HttpStatusCode.Conflict, change.StatusCode);
+            using var retry = await source.Client.PostAsJsonAsync("/monitor/transfer", new TransferRequest("game-1", "B"));
+            result = await retry.Content.ReadFromJsonAsync<MigrationResult>();
+        }
+        Assert.Equal(MigrationStatus.Completed, result!.Status);
+        Assert.Equal(delivered ? 1 : 2, sends.Count);
+        Assert.All(sends, id => Assert.Equal(result.OperationId, id));
+        using var removed = await source.Client.GetAsync("/games/game-1/state");
+        Assert.Equal(HttpStatusCode.NotFound, removed.StatusCode);
+        using var move = await target.Client.PostAsJsonAsync("/commands", Move("game-1", "recovered"));
+        Assert.Equal(HttpStatusCode.Accepted, move.StatusCode);
+        await target.WaitFor("commandId=recovered, position=[1,2]");
     }
 
     [Fact]
@@ -118,6 +174,9 @@ public sealed class RemoteTransferProcessTests
         using var received = await source.Client.PostAsJsonAsync("/commands", Move("game-3", "incoming"));
         Assert.Equal(HttpStatusCode.Accepted, received.StatusCode);
         await source.WaitFor("commandId=incoming, position=[2,3]");
+        var incoming = await source.Client.GetFromJsonAsync<JsonElement>("/games/game-3/state");
+        Assert.Equal(45, incoming.GetProperty("ships")[0].GetProperty("health").GetInt32());
+        Assert.Equal(120, incoming.GetProperty("ships")[0].GetProperty("maxHealth").GetInt32());
         transfer.EnsureSuccessStatusCode();
         var result = await transfer.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal("Completed", result.GetProperty("status").GetString());
@@ -166,8 +225,13 @@ public sealed class RemoteTransferProcessTests
         Assert.Equal(RemoteAckStatus.Rejected, (await invalid.Content.ReadFromJsonAsync<RemoteMigrationAck>())!.Status);
 
         // The target already owns game-2: refusal must resume the source's game.
+        using var selectMode = await source.Client.PostAsJsonAsync("/games/game-2/mode", new SetGameModeRequestDto("programmed", "bot"));
+        selectMode.EnsureSuccessStatusCode();
         using var refused = await source.Client.PostAsJsonAsync("/internal/transfers/start", new TransferRequest("game-2", "target"));
         Assert.Equal("Rejected", (await refused.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("status").GetString());
+        var local = await source.Client.GetFromJsonAsync<JsonElement>("/games/game-2/state");
+        Assert.Equal("programmed", local.GetProperty("mode").GetProperty("name").GetString());
+        Assert.Equal("bot", local.GetProperty("mode").GetProperty("opponent").GetString());
         using var resumed = await source.Client.PostAsJsonAsync("/commands", Move("game-2", "resumed"));
         Assert.Equal(HttpStatusCode.Accepted, resumed.StatusCode);
         await source.WaitFor("commandId=resumed, position=[12,11]");
@@ -220,7 +284,7 @@ public sealed class RemoteTransferProcessTests
             Directory.CreateDirectory(_directory);
             var games = new List<GameOptions>();
             if (source) games.Add(new() { Id = "game-1", Objects = [new() { Id = "ship-1", Position = [0, 0], Velocity = [1, 2], Direction = [1, 8], AngleVelocity = [2, 8], FuelLevel = 100, FuelConsumption = 10 }] });
-            if (!source) games.Add(new() { Id = "game-3", Objects = [new() { Id = "ship-1", Position = [1, 1], Velocity = [1, 2] }] });
+            if (!source) games.Add(new() { Id = "game-3", Objects = [new() { Id = "ship-1", Position = [1, 1], Velocity = [1, 2], Health = 45, MaxHealth = 120 }] });
             games.Add(new() { Id = "game-2", Objects = [new() { Id = "ship-1", Position = [10, 10], Velocity = [2, 1] }] });
             File.WriteAllText(Path.Combine(_directory, "appsettings.json"), JsonSerializer.Serialize(new
             {

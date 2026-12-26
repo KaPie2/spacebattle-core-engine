@@ -5,7 +5,8 @@ namespace SpaceBattle.Server;
 public static class StateEndpoints
 {
     public static void MapState(this WebApplication app, GameServerRuntime runtime,
-        GameServerOptions options, ConfiguredGameFactory factory, GameModeRegistry? modes = null)
+        GameServerOptions options, ConfiguredGameFactory factory, GameModeRegistry? modes = null,
+        ServerMigrationService? migration = null)
     {
         var serverId = options.ServerId;
         app.MapGet("/workers", () =>
@@ -56,6 +57,7 @@ public static class StateEndpoints
                     game.Pending,
                     generation = options.Games.Single(item => item.Id == id).Generation,
                     ships = factory.ReadShips(id),
+                    exportTarget = migration?.ExportTarget(id),
                     rules = factory.ReadRules(id),
                     defaultRules = factory.ReadDefaultRules(),
                     commands = factory.ReadAllowedCommands(id),

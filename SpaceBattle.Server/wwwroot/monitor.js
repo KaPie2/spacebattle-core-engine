@@ -749,13 +749,15 @@ function render() {
         input.disabled = !enabled;
     }
 
-    const resolving = Boolean(exportsInProgress[games.value]);
+    const resolving = Boolean(Object.hasOwn(exportsInProgress, games.value));
     if (!transferring) transfer.textContent = resolving ? "Сверить перенос" : "Перенести игру";
-    const canTransfer = channel && ship && state.accepting && state.gameId === games.value;
+    if (state?.exportTarget) target.value = state.exportTarget;
+    const canTransfer = !finished && !state?.mode?.programRunning && channel && ship && state.accepting && state.gameId === games.value;
     transfer.disabled = transferring || (!resolving && (!canTransfer || !target.value || pending.size > 0));
-    games.disabled = target.disabled = transferring;
-    modeButton.disabled = !state;
-    exitButton.disabled = !state || finished;
+    games.disabled = transferring;
+    target.disabled = transferring || resolving;
+    modeButton.disabled = !state || transferring || resolving;
+    exitButton.disabled = modeButton.disabled || finished;
 
     renderProgramQueue(enabled);
     renderField(state);
@@ -881,7 +883,9 @@ async function refresh() {
 
 async function sendCommand(command, argsOverride = null) {
     if (!state || moveDisabled(command)) return;
-    const commandId = crypto.randomUUID();
+    // LAN clients over plain HTTP may lack randomUUID. The server accepts opaque IDs.
+    const commandId = crypto.randomUUID?.() ??
+        Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
     const { gameId, generation } = state;
     const label = commandLabel(command);
     const args = argsOverride || buildCommandArguments(command);

@@ -1,5 +1,29 @@
 # Состояние проекта и границы проверки
 
+## 26.12.2026 — итоговая проверка поверх 7efd107
+
+`dotnet test SpaceBattle.sln -c Release -m:1 --no-restore --collect "XPlat Code Coverage" --results-directory artifacts/test-results` — exit 0, 357/357. Строки 90,98%, ветви 79,23%. Порог по ветвям не достигнут.
+
+## 26.12.2026 — перенос поверх 9d33ddd
+
+Первый прогон выявил сброс здоровья до 100. После переноса Health и MaxHealth в FromState и чистой сборки тест встречной миграции подтвердил 45/120. `dotnet build SpaceBattle.sln -c Release -m:1 --no-restore --no-incremental` и `dotnet test SpaceBattle.sln -c Release -m:1 --no-build --collect "XPlat Code Coverage" --results-directory artifacts/test-results` — exit 0, 356/356. Строки 91,36%, ветви 79,33%, порог ветвей не пройден.
+
+## 26.12.2026 — исправление монитора поверх a8a8721
+
+- Один сервер Release и два локальных клиента Node.js с разными WebSocket-каналами. Вызов sendCommand из monitor.js без crypto.randomUUID вернул два результата succeeded, координаты ship-1 и ship-2 стали [3,0] и [9,8]. Проверка `node --check SpaceBattle.Server/wwwroot/monitor.js` прошла.
+
+- `dotnet test SpaceBattle.Lib.Tests -c Release --no-restore -m:1 --filter "FullyQualifiedName~RemoteTransferProcessTests|FullyQualifiedName~ServerExportTests|FullyQualifiedName~RemoteMigrationContractTests"` — 14/14 после сохранения прежнего формата пакета для realtime/manual. Первый прогон с явным полем режима не прошёл проверку дубликата.
+- `dotnet build SpaceBattle.sln -c Release --no-restore -m:1` и `dotnet test SpaceBattle.sln -c Release --no-build -m:1 --collect "XPlat Code Coverage" --results-directory artifacts/test-results` — exit 0, 355/355, строки 91,33%, ветви 80,68%. Порог по ветвям не достигнут.
+- `dotnet format SpaceBattle.sln --no-restore --verify-no-changes` — exit 2, пробелы в неизменённых ShipServerIntegrationTests.cs, WorkerBalancingTests.cs и WorkerTransferTests.cs. С ограничением `--include` на изменённые C# файлы — exit 0.
+- Браузер, два локальных HTTP-процесса с appsettings.json и rules.txt. «Лететь» на A, «Перенести игру», позиция [3,0] на B, «Лететь» на B → [6,0]. Отдельно запрос во время программы из четырёх движений дал 409, после программы перенос завершился с [12,0] и топливом 96.
+- LaptopDemo на двух loopback-адресах, HTTPS 5443, временные порты мониторов 15191/15192 из-за занятого 5192. Обмен кодами, A → B → A, бот выполнил ход на B. В исходниках возвращены штатные 5191/5192. Два физических ноутбука не проверены.
+
+## 26.12.2026 — проверка переноса на a8a8721
+
+`dotnet test SpaceBattle.Lib.Tests -c Release --no-restore -m:1 --filter "FullyQualifiedName~RemoteTransferProcessTests|FullyQualifiedName~ServerExportTests|FullyQualifiedName~RemoteMigrationContractTests"` — 10 из 10, exit 0. Повтор с `--no-build` также успешен. Проверены локальный HTTP-перенос и потеря подтверждения с явной сверкой. В отдельном запуске LaptopDemo при недоступном получателе монитор получил HTTP 200 с Indeterminate и пустой причиной. Связь между двумя ноутбуками по HTTPS не проверена.
+
+## Историческая сводка
+
 Дата: 10.12.2026. База C#-кода этой ветки: **b8024663a2a9450724e28f413499e2c0eac28a11**, после слияния №54. База харнесса: **9a698c4**, ветка `feature_ioc`. Ниже сохранён исторический снимок; актуализация объединённого дерева приведена в конце.
 
 ## Проверки и их происхождение

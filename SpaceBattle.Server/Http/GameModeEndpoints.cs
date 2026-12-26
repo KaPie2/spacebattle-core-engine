@@ -4,13 +4,23 @@ namespace SpaceBattle.Server;
 
 public static class GameModeEndpoints
 {
-    public static void MapModes(this WebApplication app, GameServerRuntime runtime, GameModeRegistry modes)
+    public static void MapModes(this WebApplication app, GameServerRuntime runtime, GameModeRegistry modes,
+        ServerMigrationService? migration = null)
     {
-        app.MapPost("/games/{id}/mode", (string id, SetGameModeRequestDto request) =>
+        IResult WithLocalGame(string id, Func<IResult> action)
         {
-            if (!runtime.TryGet(id, out _))
-                return Results.NotFound(new { reason = SubmissionReasons.UnknownGame });
+            lock (modes.GameGate)
+            {
+                if (!runtime.TryGet(id, out _))
+                    return Results.NotFound(new GameProgramResponseDto(false, SubmissionReasons.UnknownGame));
+                if (migration?.ExportTarget(id) is not null)
+                    return Results.Conflict(new GameProgramResponseDto(false, SubmissionReasons.Migrating));
+                return action();
+            }
+        }
 
+        app.MapPost("/games/{id}/mode", (string id, SetGameModeRequestDto request) => WithLocalGame(id, () =>
+        {
             try
             {
                 var view = modes.SetMode(id, request);
@@ -20,13 +30,10 @@ public static class GameModeEndpoints
             {
                 return Results.BadRequest(new { reason = error.Message });
             }
-        });
+        }));
 
-        app.MapPost("/games/{id}/start", (string id, StartGameRequestDto request) =>
+        app.MapPost("/games/{id}/start", (string id, StartGameRequestDto request) => WithLocalGame(id, () =>
         {
-            if (!runtime.TryGet(id, out _))
-                return Results.NotFound(new { reason = SubmissionReasons.UnknownGame });
-
             try
             {
                 var view = modes.StartGame(id, request);
@@ -36,22 +43,16 @@ public static class GameModeEndpoints
             {
                 return Results.BadRequest(new { reason = error.Message });
             }
-        });
+        }));
 
-        app.MapPost("/games/{id}/exit", (string id) =>
+        app.MapPost("/games/{id}/exit", (string id) => WithLocalGame(id, () =>
         {
-            if (!runtime.TryGet(id, out _))
-                return Results.NotFound(new { reason = SubmissionReasons.UnknownGame });
-
             var outcome = modes.ExitGame(id);
             return Results.Ok(outcome);
-        });
+        }));
 
-        app.MapPost("/games/{id}/program", (string id, GameProgramRequestDto request) =>
+        app.MapPost("/games/{id}/program", (string id, GameProgramRequestDto request) => WithLocalGame(id, () =>
         {
-            if (!runtime.TryGet(id, out _))
-                return Results.NotFound(new GameProgramResponseDto(false, SubmissionReasons.UnknownGame));
-
             var result = modes.StartProgram(id, request);
             if (!result.Accepted)
             {
@@ -60,6 +61,6 @@ public static class GameModeEndpoints
             }
 
             return Results.Accepted(value: result);
-        });
+        }));
     }
 }
