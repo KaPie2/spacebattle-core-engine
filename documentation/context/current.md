@@ -1,5 +1,7 @@
 # Текущая передача контекста
 
+В feature/game-visualization поверх 882ef9c для демо включён GameServer.FollowHeading. Три Rotate по 45° и Move через HTTP дали позицию [-2, 2] из [0, 0]. Прошли 4 ShipServerIntegrationTests в Debug с отдельным OutDir. Компоненты скорости округляются до целых в ConfiguredGameFactory.AlongHeading.
+
 25.12.2026. Проверенная версия integration/final-demo — 3b43dfea85b0346d79419fb1e4abae2162f38e57 от origin/main 27a1ca2. После этого обновлена только документация.
 
 ## Запрос и границы

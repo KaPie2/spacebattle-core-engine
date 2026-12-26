@@ -14,7 +14,7 @@ var scopes = new GameScopeFactory(() =>
     Ioc.Resolve<App.ICommand>("IoC.Register", "Logger.Log",
         (Func<object[], object>)(_ => (Action<string>)Console.WriteLine)).Execute();
 });
-var games = new ConfiguredGameFactory(scopes, Console.WriteLine);
+var games = new ConfiguredGameFactory(scopes, Console.WriteLine) { FollowHeading = options.FollowHeading };
 Func<ICommand, Exception, ICommand> handler =
     (command, error) => Ioc.Resolve<ICommand>("Exception.Handler", command, error);
 var recovery = new ServerRecoveryBootstrap(options, games, scopes, handler);

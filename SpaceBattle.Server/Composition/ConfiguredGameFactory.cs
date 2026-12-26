@@ -9,6 +9,19 @@ namespace SpaceBattle.Server;
 /// <summary>Creates configured game sessions with Ship aggregates and allowed network command factories.</summary>
 public sealed class ConfiguredGameFactory
 {
+    public bool FollowHeading { get; init; }
+
+    private static NVector AlongHeading(NVector velocity, Angle heading)
+    {
+        if (velocity.Size != 2)
+            throw new ArgumentException("Following the heading requires a 2D velocity.");
+
+        var speed = Math.Sqrt((double)velocity[0] * velocity[0] + (double)velocity[1] * velocity[1]);
+        var radians = Math.Tau * heading.Degrees / heading.Denominator;
+        return new NVector(checked((int)Math.Round(speed * Math.Cos(radians))),
+            checked((int)Math.Round(speed * Math.Sin(radians))));
+    }
+
     private readonly IGameScopeFactory _scopes;
     private readonly Action<string> _log;
     private readonly Dictionary<string, IReadOnlyDictionary<string, IDictionary<string, object>>> _objects = new(StringComparer.Ordinal);
@@ -62,7 +75,7 @@ public sealed class ConfiguredGameFactory
             new RegisterAdapterCommand<IMovingObject>().Execute();
             new RegisterIoCDependencyTransaction().Execute();
             new RegisterIoCDependencyBurnFuelCommand().Execute();
-            new RegisterIoCDependencyShip().Execute();
+            new RegisterIoCDependencyShip { VelocityForHeading = FollowHeading ? AlongHeading : null }.Execute();
 
             Ioc.Resolve<App.ICommand>("IoC.Register", "IMovingObject.Position.Get",
                 (Func<object[], object>)(args => ((IDictionary<string, object>)args[0])["Position"])).Execute();

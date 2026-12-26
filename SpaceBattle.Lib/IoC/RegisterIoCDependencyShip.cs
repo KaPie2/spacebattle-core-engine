@@ -4,6 +4,8 @@ namespace SpaceBattle.Lib;
 
 public class RegisterIoCDependencyShip : ICommand
 {
+    public Func<NVector, Angle, NVector>? VelocityForHeading { get; init; }
+
     public void Execute()
     {
         Ioc.Resolve<App.ICommand>(
@@ -63,12 +65,12 @@ public class RegisterIoCDependencyShip : ICommand
         return new MoveShipCommand(ship, TryResolveTransactionManager(), state);
     }
 
-    private static ICommand CreateRotateCommand(object[] args)
+    private ICommand CreateRotateCommand(object[] args)
     {
         var (ship, state) = ResolveTarget(args);
         return state is null
             ? new RotateCommand(ship)
-            : new TransactionalRotateCommand(ship, TryResolveTransactionManager(), state);
+            : new TransactionalRotateCommand(ship, TryResolveTransactionManager(), state, VelocityForHeading);
     }
 
     private static (Ship Ship, IDictionary<string, object>? State) ResolveTarget(object[] args)
@@ -99,7 +101,8 @@ public class RegisterIoCDependencyShip : ICommand
     private sealed class TransactionalRotateCommand(
         Ship ship,
         ITransactionManager transactions,
-        IDictionary<string, object> state) : ICommand
+        IDictionary<string, object> state,
+        Func<NVector, Angle, NVector>? velocityForHeading) : ICommand
     {
         public void Execute()
         {
@@ -109,9 +112,18 @@ public class RegisterIoCDependencyShip : ICommand
             try
             {
                 var nextAngle = ship.Angle + ship.AngleVelocity;
+                var velocity = velocityForHeading?.Invoke(ship.Velocity, nextAngle);
+                if (velocity is not null)
+                {
+                    if (velocity.Size != ship.Position.Size)
+                        throw new ArgumentException("Incompatible velocity dimensions.");
+                    transactions.SetProperty("Velocity", velocity);
+                }
                 transactions.SetProperty("Angle", nextAngle);
                 transactions.Commit();
                 ship.Angle = nextAngle;
+                if (velocity is not null)
+                    ship.Velocity = velocity;
             }
             catch
             {

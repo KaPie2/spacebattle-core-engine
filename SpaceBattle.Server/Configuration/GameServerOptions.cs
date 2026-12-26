@@ -4,6 +4,7 @@ namespace SpaceBattle.Server;
 
 public sealed class GameServerOptions
 {
+    public bool FollowHeading { get; set; }
     public string ServerId { get; set; } = "server-1";
     public string? RestoreSnapshotPath { get; set; }
     public string? SaveSnapshotPath { get; set; }
