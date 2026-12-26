@@ -57,9 +57,13 @@ public static class StateEndpoints
                     generation = options.Games.Single(item => item.Id == id).Generation,
                     ships = factory.ReadShips(id),
                     rules = factory.ReadRules(id),
+                    defaultRules = factory.ReadDefaultRules(),
                     commands = factory.ReadAllowedCommands(id),
+                    allCommands = factory.ReadDefinedCommands(id),
                     mode = modes?.ReadMode(id) ?? new GameModeViewDto("realtime", "manual", false),
-                    collision = factory.ReadCollision(id)
+                    collision = factory.ReadCollision(id),
+                    lastShot = factory.ReadLastShot(id),
+                    outcome = factory.ReadOutcome(id)
                 });
             }
         });

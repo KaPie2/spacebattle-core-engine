@@ -4,4 +4,4 @@ follow_heading = true
 check_collisions = true
 field_bounds = -40, 40, -25, 25
 max_step = 15
-allowed_commands = Move, Rotate, TurnLeft, TurnRight, Boost, Brake, Refuel
+allowed_commands = Move, Rotate, TurnLeft, TurnRight, Boost, Brake, Refuel, Fire

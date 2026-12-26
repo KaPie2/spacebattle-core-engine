@@ -79,4 +79,54 @@ public static class ShipHeadingMath
             checked((int)Math.Round(speed * Math.Cos(radians))),
             checked((int)Math.Round(speed * Math.Sin(radians))));
     }
+
+    public static (Ship? HitTarget, int[] Endpoint) FindBeamTarget(
+        Ship shooter,
+        IEnumerable<Ship> candidates,
+        int range,
+        double hitRadius = 1.5)
+    {
+        if (shooter.Position.Size < 2)
+            throw new ArgumentException("Firing requires at least 2D coordinates.");
+
+        var radians = Math.Tau * shooter.Angle.Degrees / shooter.Angle.Denominator;
+        var dirX = Math.Cos(radians);
+        var dirY = Math.Sin(radians);
+        var sx = shooter.Position[0];
+        var sy = shooter.Position[1];
+        var radiusSq = hitRadius * hitRadius;
+
+        Ship? bestTarget = null;
+        var bestProj = double.MaxValue;
+
+        foreach (var target in candidates)
+        {
+            if (ReferenceEquals(target, shooter) || target.Health <= 0 || target.Position.Size < 2)
+                continue;
+
+            var dx = (double)target.Position[0] - sx;
+            var dy = (double)target.Position[1] - sy;
+            var proj = dx * dirX + dy * dirY;
+            if (proj < 0 || proj > range)
+                continue;
+
+            var perpX = dx - proj * dirX;
+            var perpY = dy - proj * dirY;
+            if (perpX * perpX + perpY * perpY <= radiusSq && proj < bestProj)
+            {
+                bestProj = proj;
+                bestTarget = target;
+            }
+        }
+
+        var endPoint = bestTarget is not null
+            ? new[] { bestTarget.Position[0], bestTarget.Position[1] }
+            : new[]
+            {
+                checked((int)Math.Round(sx + range * dirX)),
+                checked((int)Math.Round(sy + range * dirY))
+            };
+
+        return (bestTarget, endPoint);
+    }
 }

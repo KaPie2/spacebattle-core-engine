@@ -187,6 +187,9 @@ public sealed class ServerSnapshotValidatorBuilder : IServerGamePolicyBuilder
             _errors.Add($"Object '{objectId}' has an invalid angle denominator.");
         if (item.FuelLevel < 0 || item.FuelConsumption < 0)
             _errors.Add($"Object '{objectId}' has invalid fuel.");
+        if (item.MaxHealth is <= 0 || item.Health is < 0 ||
+            (item.Health is { } h && h > (item.MaxHealth ?? Ship.DefaultHealth)))
+            _errors.Add($"Object '{objectId}' has invalid health.");
         if (string.IsNullOrWhiteSpace(objectId))
             _errors.Add($"Object Id in game '{_currentGameId}' is required.");
         else if (!_objectIds.Add(objectId))

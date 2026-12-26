@@ -498,4 +498,213 @@ public sealed class RulesAndCommandsTests
         await app.StopAsync().WaitAsync(Timeout);
         await runtime.StopAsync().WaitAsync(Timeout);
     }
+
+    [Fact]
+    public async Task StartWithCustomRules_FireToWin_AndExit_EnforceHealthAndGameOutcome()
+    {
+        var logs = Channel.CreateUnbounded<string>();
+        var log = new Action<string>(entry => logs.Writer.TryWrite(entry));
+
+        var defaultRules = new GameRulesSnapshotDto(
+            BurnFuel: true,
+            FollowHeading: true,
+            FieldBounds: new GameBoundsDto(-30, 30, -20, 20),
+            MaxStep: 12,
+            AllowedCommands: ["Move", "Rotate", "Fire"],
+            CheckCollisions: false);
+        var commands = new Dictionary<string, CommandDefinitionDto>(GameRulePolicyCatalog.DefaultCommands(), StringComparer.Ordinal)
+        {
+            ["Fire"] = new(["Ship.Fire"], new Dictionary<string, CommandArgumentSpecDto>(StringComparer.Ordinal)
+            {
+                ["objectId"] = new("objectId", Required: true),
+                ["damage"] = new("int", Required: false, Min: 1, Max: 100, Default: 50),
+                ["range"] = new("int", Required: false, Min: 1, Max: 50, Default: 18)
+            })
+        };
+
+        var options = new GameServerOptions
+        {
+            ServerId = "srv-combat",
+            WorkerCount = 1,
+            ExecutorsPerWorker = 1,
+            QueueCapacity = 32,
+            QuantumMilliseconds = 10,
+            Games =
+            [
+                new()
+                {
+                    Id = "duel",
+                    Generation = 0,
+                    Objects =
+                    [
+                        new() { Id = "ship-1", Position = [0, 0], Velocity = [2, 0], Direction = [0, 360], AngleVelocity = [45, 360], FuelLevel = 100, FuelConsumption = 5, Health = 100, MaxHealth = 100 },
+                        new() { Id = "ship-2", Position = [8, 0], Velocity = [0, 0], Direction = [180, 360], AngleVelocity = [45, 360], FuelLevel = 100, FuelConsumption = 5, Health = 100, MaxHealth = 100 }
+                    ]
+                }
+            ]
+        };
+
+        var scopes = new GameScopeFactory(() =>
+        {
+            new RegisterIoCDependencyExceptionHandler().Execute();
+            Ioc.Resolve<App.ICommand>("IoC.Register", "Logger.Log", (Func<object[], object>)(_ => log)).Execute();
+        });
+        var factory = new ConfiguredGameFactory(scopes, log)
+        {
+            DefaultRules = defaultRules,
+            DefaultCommands = commands
+        };
+        var sessions = options.Games.Select(item => factory.Create(item) with { Publish = factory.Publish }).ToArray();
+        Func<ICommand, Exception, ICommand> handler =
+            (command, error) => Ioc.Resolve<ICommand>("Exception.Handler", command, error);
+
+        await using var runtime = new GameServerRuntime(
+            options.WorkerCount, options.QueueCapacity,
+            TimeSpan.FromMilliseconds(options.QuantumMilliseconds), sessions, scopes, handler, options.ExecutorsPerWorker);
+        var submissions = new CommandSubmissionService(
+            new ConfiguredRequestValidator(options.Games), factory.CreateCommandFactory(), runtime);
+        var modes = new GameModeRegistry(options, factory, submissions);
+        factory.OnGameFinished = (gameId, _) => modes.FinishGame(gameId);
+
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        await using var app = ServerApplication.Build(builder, runtime, submissions);
+        app.MapModes(runtime, modes);
+        app.MapState(runtime, options, factory, modes);
+        await app.StartAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()), Timeout = Timeout };
+
+        // Start game from UI rules editor with burn_fuel disabled and only Move + Fire allowed
+        var customRules = new GameRulesSnapshotDto(
+            BurnFuel: false,
+            FollowHeading: true,
+            FieldBounds: new GameBoundsDto(-30, 30, -20, 20),
+            MaxStep: 12,
+            AllowedCommands: ["Move", "Fire"],
+            CheckCollisions: false);
+        using var startCustom = await client.PostAsJsonAsync(
+            "/games/duel/start",
+            new StartGameRequestDto("realtime", "manual", customRules));
+        Assert.Equal(HttpStatusCode.OK, startCustom.StatusCode);
+
+        // Rotate is blocked because custom rules allow only Move and Fire
+        using var blockedRotate = await client.PostAsJsonAsync("/commands", new
+        {
+            gameId = "duel",
+            command = "Rotate",
+            generation = 0,
+            arguments = new { objectId = "ship-1" }
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, blockedRotate.StatusCode);
+
+        // Move burns 0 fuel because custom rules set BurnFuel = false
+        using var moveFree = await client.PostAsJsonAsync("/commands", new
+        {
+            gameId = "duel",
+            command = "Move",
+            generation = 0,
+            arguments = new { objectId = "ship-1" }
+        });
+        Assert.Equal(HttpStatusCode.Accepted, moveFree.StatusCode);
+        await WaitForLogAsync(logs, "Executed Move");
+
+        var afterMove = await WaitForStateAsync(client, "/games/duel/state", state =>
+            state.GetProperty("ships").EnumerateArray().Single(s => s.GetProperty("id").GetString() == "ship-1")
+                .GetProperty("position")[0].GetInt32() == 2);
+        var ship1AfterMove = afterMove.GetProperty("ships").EnumerateArray().Single(s => s.GetProperty("id").GetString() == "ship-1");
+        Assert.Equal(100, ship1AfterMove.GetProperty("fuelLevel").GetInt32());
+
+        // First Fire hits ship-2 for 60 HP (100 -> 40)
+        using var shot1 = await client.PostAsJsonAsync("/commands", new
+        {
+            gameId = "duel",
+            command = "Fire",
+            generation = 0,
+            arguments = new { objectId = "ship-1", damage = 60, range = 18 }
+        });
+        Assert.Equal(HttpStatusCode.Accepted, shot1.StatusCode);
+        await WaitForLogAsync(logs, "Executed Fire");
+
+        var afterShot1 = await WaitForStateAsync(client, "/games/duel/state", state =>
+            state.GetProperty("ships").EnumerateArray().Single(s => s.GetProperty("id").GetString() == "ship-2")
+                .GetProperty("health").GetInt32() == 40);
+        var ship2AfterShot1 = afterShot1.GetProperty("ships").EnumerateArray().Single(s => s.GetProperty("id").GetString() == "ship-2");
+        Assert.Equal(40, ship2AfterShot1.GetProperty("health").GetInt32());
+        Assert.Equal("ship-2", afterShot1.GetProperty("lastShot").GetProperty("hitShipId").GetString());
+        Assert.Equal(JsonValueKind.Null, afterShot1.GetProperty("outcome").ValueKind);
+
+        // Second Fire drops ship-2 to 0 HP -> won outcome, finished mode
+        using var shot2 = await client.PostAsJsonAsync("/commands", new
+        {
+            gameId = "duel",
+            command = "Fire",
+            generation = 0,
+            arguments = new { objectId = "ship-1", damage = 60, range = 18 }
+        });
+        Assert.Equal(HttpStatusCode.Accepted, shot2.StatusCode);
+        await WaitForLogAsync(logs, "Executed Fire");
+
+        var afterWin = await WaitForStateAsync(client, "/games/duel/state", state =>
+            state.GetProperty("outcome").ValueKind != JsonValueKind.Null &&
+            state.GetProperty("ships").EnumerateArray().Single(s => s.GetProperty("id").GetString() == "ship-2")
+                .GetProperty("health").GetInt32() == 0);
+        Assert.Equal("finished", afterWin.GetProperty("mode").GetProperty("name").GetString());
+        Assert.Equal("won", afterWin.GetProperty("outcome").GetProperty("status").GetString());
+        var ship2Defeated = afterWin.GetProperty("ships").EnumerateArray().Single(s => s.GetProperty("id").GetString() == "ship-2");
+        Assert.Equal(0, ship2Defeated.GetProperty("health").GetInt32());
+
+        // Commands after game end are rejected
+        using var afterEndCommand = await client.PostAsJsonAsync("/commands", new
+        {
+            gameId = "duel",
+            command = "Move",
+            generation = 0,
+            arguments = new { objectId = "ship-1" }
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, afterEndCommand.StatusCode);
+
+        // Restarting resets HP to 100 and clears outcome; Exit immediately finishes with exited
+        using var restart = await client.PostAsJsonAsync(
+            "/games/duel/start",
+            new StartGameRequestDto("realtime", "manual", defaultRules));
+        Assert.Equal(HttpStatusCode.OK, restart.StatusCode);
+
+        var restartedState = await client.GetFromJsonAsync<JsonElement>("/games/duel/state");
+        Assert.Equal(JsonValueKind.Null, restartedState.GetProperty("outcome").ValueKind);
+        Assert.Equal(100, restartedState.GetProperty("ships").EnumerateArray().Single(s => s.GetProperty("id").GetString() == "ship-2").GetProperty("health").GetInt32());
+
+        using var exitResponse = await client.PostAsync("/games/duel/exit", content: null);
+        Assert.Equal(HttpStatusCode.OK, exitResponse.StatusCode);
+
+        var exitedState = await client.GetFromJsonAsync<JsonElement>("/games/duel/state");
+        Assert.Equal("finished", exitedState.GetProperty("mode").GetProperty("name").GetString());
+        Assert.Equal("exited", exitedState.GetProperty("outcome").GetProperty("status").GetString());
+
+        modes.StopAll();
+        await app.StopAsync().WaitAsync(Timeout);
+        await runtime.StopAsync().WaitAsync(Timeout);
+    }
+
+    private static async Task WaitForLogAsync(Channel<string> logs, string substring)
+    {
+        while (true)
+        {
+            var entry = await logs.Reader.ReadAsync().AsTask().WaitAsync(Timeout);
+            if (entry.Contains(substring, StringComparison.Ordinal))
+                return;
+        }
+    }
+
+    private static async Task<JsonElement> WaitForStateAsync(HttpClient client, string url, Func<JsonElement, bool> condition)
+    {
+        var deadline = DateTimeOffset.UtcNow + Timeout;
+        while (true)
+        {
+            var state = await client.GetFromJsonAsync<JsonElement>(url);
+            if (condition(state) || DateTimeOffset.UtcNow >= deadline)
+                return state;
+            await Task.Delay(15);
+        }
+    }
 }

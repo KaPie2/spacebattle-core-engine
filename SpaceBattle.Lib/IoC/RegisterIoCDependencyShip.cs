@@ -74,6 +74,12 @@ public class RegisterIoCDependencyShip : ICommand
 
         Ioc.Resolve<App.ICommand>(
             "IoC.Register",
+            "Ship.Fire",
+            (object[] args) => CreateFireCommand(args)
+        ).Execute();
+
+        Ioc.Resolve<App.ICommand>(
+            "IoC.Register",
             "Ship.CreateSnapshot",
             (object[] args) => ((Ship)args[0]).CreateSnapshot()
         ).Execute();
@@ -145,6 +151,14 @@ public class RegisterIoCDependencyShip : ICommand
         var (ship, state) = ResolveTarget(args);
         var amount = ResolveIntArg(args, "amount", 10);
         return new TransactionalRefuelCommand(ship, TryResolveTransactionManager(), state, amount);
+    }
+
+    private static ICommand CreateFireCommand(object[] args)
+    {
+        var (ship, _) = ResolveTarget(args);
+        var damage = ResolveIntArg(args, "damage", 25);
+        var range = ResolveIntArg(args, "range", 18);
+        return new TransactionalFireCommand(ship, TryResolveTransactionManager(), damage, range);
     }
 
     private static Func<Ship, Angle> ResolveRotationDelta(object[] args, int sign) =>
@@ -282,6 +296,80 @@ public class RegisterIoCDependencyShip : ICommand
             {
                 transactions.Rollback();
                 throw;
+            }
+        }
+    }
+
+    private sealed class TransactionalFireCommand(
+        Ship shooter,
+        ITransactionManager transactions,
+        int damage,
+        int range) : ICommand
+    {
+        public void Execute()
+        {
+            if (damage <= 0 || range <= 0)
+                throw new ArgumentOutOfRangeException(nameof(damage), "Fire damage and range must be positive.");
+
+            var objects = TryResolveGameObjects();
+            var candidates = objects?.Values
+                .Select(dict => dict.TryGetValue("Ship", out var s) ? s as Ship : null)
+                .Where(s => s is not null)
+                .Cast<Ship>()
+                .ToArray() ?? Array.Empty<Ship>();
+
+            var (hitTarget, endpoint) = ShipHeadingMath.FindBeamTarget(shooter, candidates, range);
+            var hitState = hitTarget is not null && objects is not null &&
+                objects.TryGetValue(hitTarget.Id.ToString() ?? string.Empty, out var dict)
+                ? dict
+                : null;
+
+            if (hitTarget is not null)
+            {
+                var txTarget = hitState ?? new Dictionary<string, object>(StringComparer.Ordinal);
+                txTarget["Health"] = hitTarget.Health;
+                transactions.BeginTransaction(txTarget);
+                try
+                {
+                    var nextHealth = Math.Max(0, hitTarget.Health - damage);
+                    transactions.SetProperty("Health", nextHealth);
+                    transactions.Commit();
+                    hitTarget.Health = nextHealth;
+                }
+                catch
+                {
+                    transactions.Rollback();
+                    throw;
+                }
+            }
+
+            var from = shooter.Position.Size >= 2
+                ? new[] { shooter.Position[0], shooter.Position[1] }
+                : Array.Empty<int>();
+            TryNotifyShot(shooter, from, endpoint, hitTarget, damage);
+        }
+
+        private static IReadOnlyDictionary<string, IDictionary<string, object>>? TryResolveGameObjects()
+        {
+            try
+            {
+                return Ioc.Resolve<IReadOnlyDictionary<string, IDictionary<string, object>>>("Game.Objects");
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static void TryNotifyShot(Ship shooter, int[] from, int[] to, Ship? hitTarget, int damage)
+        {
+            try
+            {
+                Ioc.Resolve<ICommand>("Commands.ShotHandler", shooter, from, to, hitTarget!, damage).Execute();
+            }
+            catch
+            {
+                // ShotHandler is optional outside server sessions.
             }
         }
     }

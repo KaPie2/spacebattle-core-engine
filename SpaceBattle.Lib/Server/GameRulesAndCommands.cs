@@ -138,7 +138,8 @@ public static class GameRulePolicyCatalog
         "Ship.Brake",
         "Ship.Refuel",
         "Ship.AlignVelocity",
-        "Ship.CheckCollisions"
+        "Ship.CheckCollisions",
+        "Ship.Fire"
     };
 
     public static IReadOnlySet<string> SupportedArgumentTypes { get; } = new HashSet<string>(StringComparer.Ordinal)

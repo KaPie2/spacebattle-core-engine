@@ -130,7 +130,9 @@ public sealed class GameServerOptions
                 item.Position.Length == 0 || item.Position.Length != item.Velocity.Length ||
                 (item.Direction is not null && (item.Direction.Length < 2 || item.Direction[1] <= 0)) ||
                 (item.AngleVelocity is not null && (item.AngleVelocity.Length < 2 || item.AngleVelocity[1] != (item.Direction?[1] ?? 360))) ||
-                item.FuelLevel < 0 || item.FuelConsumption < 0) ||
+                item.FuelLevel < 0 || item.FuelConsumption < 0 ||
+                item.MaxHealth is <= 0 || item.Health is < 0 ||
+                (item.Health is { } h && h > (item.MaxHealth ?? SpaceBattle.Lib.Ship.DefaultHealth))) ||
                 game.Objects.Select(item => item.Id).Distinct(StringComparer.Ordinal).Count() != game.Objects.Count)
                 throw new ArgumentException($"Game '{game.Id}' needs unique objects with valid vectors, angles and fuel.");
         }
@@ -176,4 +178,6 @@ public sealed class MovingObjectOptions
     public int[]? AngleVelocity { get; set; }
     public int? FuelLevel { get; set; }
     public int? FuelConsumption { get; set; }
+    public int? Health { get; set; }
+    public int? MaxHealth { get; set; }
 }

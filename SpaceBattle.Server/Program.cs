@@ -36,6 +36,7 @@ var validator = new ConfiguredRequestValidator(options.Games);
 var submissions = new CommandSubmissionService(validator,
     games.CreateCommandFactory(), runtime, tracking);
 var modes = new GameModeRegistry(options, games, submissions);
+games.OnGameFinished = (gameId, _) => modes.FinishGame(gameId);
 using var transport = settings is null ? null : new HttpMigrationTransport(settings, options.ServerId);
 var migration = settings is null ? null : new ServerMigrationService(settings, options, runtime, games, validator,
     submissions, transport!, modes);

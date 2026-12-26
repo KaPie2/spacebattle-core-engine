@@ -7,10 +7,21 @@ const PAD = 44;
 const games = $("#games");
 const ships = $("#ships");
 const modeButton = $("#mode-btn");
+const exitButton = $("#exit-btn");
 const modeDialog = $("#mode-dialog");
 const modeForm = $("#mode-form");
 const modeCancelBtn = $("#mode-cancel-btn");
-const dialogRulesEl = $("#dialog-rules");
+const resetRulesBtn = $("#reset-rules-btn");
+const ruleBurnFuel = $("#rule-burn-fuel");
+const ruleFollowHeading = $("#rule-follow-heading");
+const ruleCheckCollisions = $("#rule-check-collisions");
+const ruleHasBounds = $("#rule-has-bounds");
+const ruleMinX = $("#rule-min-x");
+const ruleMaxX = $("#rule-max-x");
+const ruleMinY = $("#rule-min-y");
+const ruleMaxY = $("#rule-max-y");
+const ruleMaxStep = $("#rule-max-step");
+const ruleAllowedCommandsEl = $("#rule-allowed-commands");
 const modeLabelEl = $("#mode-label");
 const commandActionsEl = $("#command-actions");
 const commandParamsEl = $("#command-params");
@@ -26,6 +37,9 @@ const field = $("#field");
 const hudEl = $("#hud");
 const errorBanner = $("#connection-error");
 const collisionBanner = $("#collision-banner");
+const outcomeBanner = $("#outcome-banner");
+const outcomeText = $("#outcome-text");
+const playAgainBtn = $("#play-again-btn");
 const feedEl = $("ol.event-feed");
 
 let channel, state, knownGames;
@@ -36,6 +50,7 @@ let wsConnected = false;
 let httpOk = false;
 let initialDialogShown = false;
 let renderedCommandsSignature = "";
+let renderedRuleCommandsSignature = "";
 const pending = new Map();
 const rowsById = new Map();
 const trails = new Map();
@@ -50,13 +65,16 @@ const COMMAND_TITLES = {
     TurnRight: "Вправо",
     Boost: "Ускорение",
     Brake: "Торможение",
-    Refuel: "Дозаправка"
+    Refuel: "Дозаправка",
+    Fire: "Выстрел"
 };
 
 const PARAM_LABELS = {
     degrees: "Угол °",
-    delta: "Шаг скорости",
-    amount: "Топливо"
+    delta: "Шаг",
+    amount: "Топливо",
+    damage: "Урон",
+    range: "Дальность"
 };
 
 const STARS = Array.from({ length: 44 }, (_, i) => ({
@@ -102,6 +120,25 @@ function updateCollisionBanner(currentState) {
     }
     collisionBanner.hidden = false;
     collisionBanner.textContent = `Столкновение: ${c.shipA} и ${c.shipB} в точке [${c.position.join(", ")}]`;
+}
+
+function updateOutcomeBanner(currentState) {
+    const outcome = currentState?.outcome;
+    if (!outcome) {
+        outcomeBanner.hidden = true;
+        outcomeText.textContent = "";
+        delete outcomeBanner.dataset.status;
+        return;
+    }
+    outcomeBanner.hidden = false;
+    outcomeBanner.dataset.status = outcome.status;
+    if (outcome.status === "won") {
+        outcomeText.textContent = `Победа! ${outcome.reason}`;
+    } else if (outcome.status === "lost") {
+        outcomeText.textContent = `Поражение! ${outcome.reason}`;
+    } else {
+        outcomeText.textContent = outcome.reason || "Игра завершена";
+    }
 }
 
 function upsertLog(id, text, kind = "") {
@@ -312,11 +349,14 @@ function renderField(currentState) {
         const tx = bounds.toX(x + vx);
         const ty = bounds.toY(y + vy);
         const deg = shipAngleDegrees(ship);
+        const health = ship.health ?? 100;
+        const maxHealth = ship.maxHealth ?? 100;
+        const alive = health > 0;
         const burnFuel = currentState.rules?.burnFuel ?? true;
         const lowFuel = burnFuel && ship.fuelLevel < ship.fuelConsumption;
         const selected = ship.id === ships.value;
         const isPrimary = ship.id === "ship-1";
-        const shipColor = lowFuel ? "#ff8a7a" : (isPrimary ? "#f3a83b" : "#67d4ff");
+        const shipColor = !alive ? "#64748b" : (lowFuel ? "#ff8a7a" : (isPrimary ? "#f3a83b" : "#67d4ff"));
 
         const key = `${currentState.serverId}:${currentState.gameId}:${ship.id}`;
         const points = (trails.get(key) ?? [])
@@ -325,11 +365,11 @@ function renderField(currentState) {
         if (points) {
             trailGroup.append(el("polyline", {
                 points, fill: "none", stroke: isPrimary ? "#5ce0b8" : "#67d4ff",
-                "stroke-opacity": 0.45, "stroke-width": 2, "stroke-dasharray": "4 4"
+                "stroke-opacity": 0.4, "stroke-width": 2, "stroke-dasharray": "4 4"
             }));
         }
 
-        if (vx !== 0 || vy !== 0) {
+        if (alive && (vx !== 0 || vy !== 0)) {
             shipGroup.append(el("line", {
                 x1: sx, y1: sy, x2: tx, y2: ty,
                 stroke: "#58b4ff", "stroke-width": 1.8, "stroke-opacity": 0.85,
@@ -347,7 +387,8 @@ function renderField(currentState) {
             role: "button",
             tabindex: 0,
             "aria-pressed": selected ? "true" : "false",
-            "aria-label": `Корабль ${ship.id}, позиция [${x}, ${y}], курс ${deg.toFixed(0)}°`,
+            "aria-label": `Корабль ${ship.id}, позиция [${x}, ${y}], здоровье ${health}/${maxHealth}`,
+            opacity: alive ? "1" : "0.45",
             transform: `translate(${sx.toFixed(1)}, ${sy.toFixed(1)})`
         });
         markerGroup.onclick = selectShip;
@@ -366,7 +407,7 @@ function renderField(currentState) {
         }
 
         const hull = el("g", { transform: `rotate(${(-deg).toFixed(1)})` });
-        if (!lowFuel) {
+        if (alive && !lowFuel) {
             hull.append(el("polygon", {
                 points: "-11,-4 -22,0 -11,4",
                 fill: isPrimary ? "#ffd990" : "#bae6fd", opacity: 0.9
@@ -382,16 +423,51 @@ function renderField(currentState) {
         }));
         markerGroup.append(hull);
 
-        let labelY = vy > 0 ? 36 : -28;
-        if (sy + labelY > FIELD_H - 34) labelY = -28;
-        if (sy + labelY < 22) labelY = 36;
+        const hpRatio = Math.max(0, Math.min(1, health / Math.max(maxHealth, 1)));
+        const hpBarY = vy > 0 ? 28 : -34;
+        markerGroup.append(el("rect", {
+            x: -18, y: hpBarY, width: 36, height: 4, rx: 2,
+            fill: "#101826", stroke: "#233046", "stroke-width": 0.8
+        }));
+        if (hpRatio > 0) {
+            markerGroup.append(el("rect", {
+                x: -18, y: hpBarY, width: (36 * hpRatio).toFixed(1), height: 4, rx: 2,
+                fill: hpRatio <= 0.3 ? "#ff8a7a" : "#5ce0b8"
+            }));
+        }
+
+        let labelY = vy > 0 ? 44 : -40;
+        if (sy + labelY > FIELD_H - 30) labelY = -40;
+        if (sy + labelY < 22) labelY = 44;
         markerGroup.append(el("text", {
             x: 0, y: labelY, "text-anchor": "middle",
             fill: "#eef3fa", stroke: "#070b12", "stroke-width": 4, "paint-order": "stroke",
-            "stroke-linejoin": "round", "font-size": 13, "font-weight": 600
+            "stroke-linejoin": "round", "font-size": 12.5, "font-weight": 600
         }, `${ship.id} [${x}, ${y}]`));
 
         shipGroup.append(markerGroup);
+    }
+
+    const shot = currentState.lastShot;
+    if (shot && shot.from?.length >= 2 && shot.to?.length >= 2) {
+        const ageMs = Date.now() - Date.parse(shot.firedAt);
+        if (Number.isNaN(ageMs) || ageMs < 2500) {
+            const x1 = bounds.toX(shot.from[0]);
+            const y1 = bounds.toY(shot.from[1]);
+            const x2 = bounds.toX(shot.to[0]);
+            const y2 = bounds.toY(shot.to[1]);
+            shipGroup.append(el("line", {
+                x1, y1, x2, y2,
+                stroke: shot.hitShipId ? "#ff8a7a" : "#ffd166",
+                "stroke-width": 2.4, "stroke-linecap": "round"
+            }));
+            if (shot.hitShipId) {
+                shipGroup.append(el("circle", {
+                    cx: x2, cy: y2, r: 12, fill: "rgba(255, 138, 122, 0.28)",
+                    stroke: "#ff8a7a", "stroke-width": 1.8
+                }));
+            }
+        }
     }
 
     if (currentState.collision?.position?.length >= 2) {
@@ -412,6 +488,9 @@ function renderHud(currentState, ship) {
     }
 
     const deg = shipAngleDegrees(ship);
+    const health = ship.health ?? 100;
+    const maxHealth = ship.maxHealth ?? 100;
+    const lowHp = health <= Math.round(maxHealth * 0.3);
     const burnFuel = currentState.rules?.burnFuel ?? true;
     const lowFuel = burnFuel && ship.fuelLevel < ship.fuelConsumption;
     const key = `${currentState.serverId}:${currentState.gameId}:${ship.id}`;
@@ -425,6 +504,16 @@ function renderHud(currentState, ship) {
         span.append(`${label}:`, " ", strong);
         return span;
     };
+
+    const hpWrap = document.createElement("span");
+    hpWrap.className = "hud-item";
+    const hpBar = document.createElement("progress");
+    hpBar.className = lowHp ? "hp low" : "hp";
+    hpBar.max = maxHealth;
+    hpBar.value = health;
+    const hpVal = document.createElement("strong");
+    hpVal.textContent = `${health}/${maxHealth}`;
+    hpWrap.append("Здоровье:", " ", hpBar, " ", hpVal);
 
     const fuelWrap = document.createElement("span");
     fuelWrap.className = "hud-item";
@@ -443,6 +532,7 @@ function renderHud(currentState, ship) {
     }
 
     hudEl.replaceChildren(
+        hpWrap,
         makeItem("Позиция", `[${ship.position.join(", ")}]`),
         makeItem("Скорость", `[${ship.velocity.join(", ")}]`),
         makeItem("Курс", `${deg.toFixed(0)}°`),
@@ -466,7 +556,7 @@ function buildDynamicCommandControls(commands) {
     for (const name of names) {
         const btn = document.createElement("button");
         btn.type = name === "Move" ? "submit" : "button";
-        btn.className = name === "Move" ? "primary" : "secondary";
+        btn.className = name === "Move" ? "primary" : (name === "Fire" ? "danger" : "secondary");
         btn.dataset.cmd = name;
         btn.textContent = commandLabel(name);
         btn.onclick = event => {
@@ -495,6 +585,79 @@ function buildDynamicCommandControls(commands) {
         commandParamsEl.append(label);
         paramInputs.set(argName, input);
     }
+}
+
+function buildRuleCommandCheckboxes(allCommands) {
+    const names = Object.keys(allCommands ?? state?.commands ?? {});
+    const signature = JSON.stringify(names);
+    if (signature === renderedRuleCommandsSignature) return;
+    renderedRuleCommandsSignature = signature;
+
+    ruleAllowedCommandsEl.replaceChildren();
+    for (const name of names) {
+        const label = document.createElement("label");
+        label.className = "check-option";
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.name = "allowedCommand";
+        input.value = name;
+        input.checked = true;
+        label.append(input, commandLabel(name));
+        ruleAllowedCommandsEl.append(label);
+    }
+}
+
+function populateDialogFromRules(rules) {
+    if (!rules) return;
+    ruleBurnFuel.checked = Boolean(rules.burnFuel ?? true);
+    ruleFollowHeading.checked = Boolean(rules.followHeading);
+    ruleCheckCollisions.checked = Boolean(rules.checkCollisions);
+    const hasBounds = Boolean(rules.fieldBounds);
+    ruleHasBounds.checked = hasBounds;
+    if (rules.fieldBounds) {
+        ruleMinX.value = String(rules.fieldBounds.minX);
+        ruleMaxX.value = String(rules.fieldBounds.maxX);
+        ruleMinY.value = String(rules.fieldBounds.minY);
+        ruleMaxY.value = String(rules.fieldBounds.maxY);
+    }
+    syncBoundsInputs();
+    ruleMaxStep.value = rules.maxStep != null ? String(rules.maxStep) : "15";
+
+    const allowedSet = rules.allowedCommands?.length && !rules.allowedCommands.includes("*")
+        ? new Set(rules.allowedCommands)
+        : null;
+    for (const checkbox of ruleAllowedCommandsEl.querySelectorAll('input[name="allowedCommand"]')) {
+        checkbox.checked = !allowedSet || allowedSet.has(checkbox.value);
+    }
+}
+
+function syncBoundsInputs() {
+    const enabled = ruleHasBounds.checked;
+    ruleMinX.disabled = !enabled;
+    ruleMaxX.disabled = !enabled;
+    ruleMinY.disabled = !enabled;
+    ruleMaxY.disabled = !enabled;
+}
+
+function readRulesFromDialog() {
+    const allowedCommands = [...ruleAllowedCommandsEl.querySelectorAll('input[name="allowedCommand"]:checked')]
+        .map(el => el.value);
+    const minX = Number.parseInt(ruleMinX.value, 10) || -40;
+    const maxX = Number.parseInt(ruleMaxX.value, 10) || 40;
+    const minY = Number.parseInt(ruleMinY.value, 10) || -25;
+    const maxY = Number.parseInt(ruleMaxY.value, 10) || 25;
+    const maxStepParsed = Number.parseInt(ruleMaxStep.value, 10);
+
+    return {
+        burnFuel: ruleBurnFuel.checked,
+        followHeading: ruleFollowHeading.checked,
+        checkCollisions: ruleCheckCollisions.checked,
+        fieldBounds: ruleHasBounds.checked
+            ? { minX: Math.min(minX, maxX), maxX: Math.max(minX, maxX), minY: Math.min(minY, maxY), maxY: Math.max(minY, maxY) }
+            : null,
+        maxStep: Number.isFinite(maxStepParsed) && maxStepParsed > 0 ? maxStepParsed : null,
+        allowedCommands: allowedCommands.length > 0 ? allowedCommands : ["Move"]
+    };
 }
 
 function buildCommandArguments(commandName) {
@@ -551,40 +714,14 @@ function renderProgramQueue(enabled) {
     }));
 }
 
-function renderRulesSummary(rules, commands) {
-    if (!rules) {
-        dialogRulesEl.textContent = "Правила будут загружены после подключения.";
-        return;
-    }
-    const fuelText = rules.burnFuel ? "тратится" : "не тратится";
-    const headingText = rules.followHeading ? "следует за курсом" : "независима от курса";
-    const boundsText = rules.fieldBounds
-        ? `[${rules.fieldBounds.minX}..${rules.fieldBounds.maxX}, ${rules.fieldBounds.minY}..${rules.fieldBounds.maxY}]`
-        : "без ограничений";
-    const collisionText = rules.checkCollisions ? "включены" : "выключены";
-    const cmdList = commands ? Object.keys(commands).map(commandLabel).join(", ") : "Полёт, Поворот";
-
-    dialogRulesEl.replaceChildren();
-    const lines = [
-        ["Топливо", fuelText],
-        ["Скорость", headingText],
-        ["Границы поля", boundsText],
-        ["Столкновения", collisionText],
-        ["Доступные команды", cmdList]
-    ];
-    for (const [k, v] of lines) {
-        const row = document.createElement("div");
-        const strong = document.createElement("strong");
-        strong.textContent = v;
-        row.append(`${k}: `, strong);
-        dialogRulesEl.append(row);
-    }
-}
-
 function renderModeIndicator() {
     const mode = state?.mode;
     if (!mode) {
         modeLabelEl.textContent = "";
+        return;
+    }
+    if (mode.name === "finished" || state?.outcome) {
+        modeLabelEl.textContent = "Игра окончена";
         return;
     }
     const modeText = mode.name === "programmed" ? "Программа" : "Реал-тайм";
@@ -594,12 +731,15 @@ function renderModeIndicator() {
 
 function render() {
     const ship = state?.ships.find(s => s.id === ships.value);
-    const enabled = Boolean(!transferring && channel && ship && state.accepting && state.gameId === games.value);
+    const finished = Boolean(state?.outcome) || state?.mode?.name === "finished";
+    const shipAlive = (ship?.health ?? 100) > 0;
+    const enabled = Boolean(!finished && shipAlive && !transferring && channel && ship && state.accepting && state.gameId === games.value);
 
     buildDynamicCommandControls(state?.commands);
-    renderRulesSummary(state?.rules, state?.commands);
+    buildRuleCommandCheckboxes(state?.allCommands ?? state?.commands);
     renderModeIndicator();
     updateCollisionBanner(state);
+    updateOutcomeBanner(state);
 
     for (const btn of commandActionsEl.querySelectorAll("button")) {
         btn.disabled = !enabled || (state?.mode?.name === "programmed" && Boolean(state?.mode?.programRunning));
@@ -608,9 +748,10 @@ function render() {
         input.disabled = !enabled;
     }
 
-    transfer.disabled = !enabled || !target.value || pending.size > 0;
+    transfer.disabled = !Boolean(!transferring && channel && ship && state.accepting && state.gameId === games.value) || !target.value || pending.size > 0;
     games.disabled = target.disabled = transferring;
     modeButton.disabled = !state;
+    exitButton.disabled = !state || finished;
 
     renderProgramQueue(enabled);
     renderField(state);
@@ -618,18 +759,20 @@ function render() {
 
     if (!initialDialogShown && state?.rules) {
         initialDialogShown = true;
-        syncDialogRadios();
-        modeDialog.showModal();
+        openSetupDialog();
     }
 }
 
-function syncDialogRadios() {
-    const currentMode = state?.mode?.name || "realtime";
+function openSetupDialog() {
+    buildRuleCommandCheckboxes(state?.allCommands ?? state?.commands);
+    populateDialogFromRules(state?.rules ?? state?.defaultRules);
+    const currentMode = state?.mode?.name === "programmed" ? "programmed" : "realtime";
     const currentOpp = state?.mode?.opponent || "bot";
     const modeInput = modeForm.querySelector(`input[name="mode"][value="${currentMode}"]`);
     const oppInput = modeForm.querySelector(`input[name="opponent"][value="${currentOpp}"]`);
     if (modeInput) modeInput.checked = true;
     if (oppInput) oppInput.checked = true;
+    modeDialog.showModal();
 }
 
 function handleCommandTrigger(commandName) {
@@ -784,27 +927,50 @@ async function runProgram() {
     }
 }
 
-async function applyMode(mode, opponent) {
+async function startGame(mode, opponent, rules) {
     if (!state) return;
     try {
-        const response = await fetch(`/games/${encodeURIComponent(state.gameId)}/mode`, {
+        const response = await fetch(`/games/${encodeURIComponent(state.gameId)}/start`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ mode, opponent })
+            body: JSON.stringify({ mode, opponent, rules })
         });
         if (!response.ok) {
-            upsertLog(`mode-err:${Date.now()}`, "Не удалось переключить режим", "bad");
+            const err = await response.json().catch(() => ({}));
+            upsertLog(`start-err:${Date.now()}`, err.reason || "Не удалось применить правила", "bad");
             return;
         }
         const nextMode = await response.json();
-        state.mode = nextMode;
+        for (const key of [...trails.keys()]) {
+            if (key.includes(`:${state.gameId}:`)) trails.delete(key);
+        }
         programmedQueue.length = 0;
+        renderedCommandsSignature = "";
+        state.mode = nextMode;
+        state.rules = rules;
+        state.outcome = null;
+        state.collision = null;
         const modeTitle = nextMode.name === "programmed" ? "Запланированные ходы" : "Реал-тайм";
         const rivalTitle = nextMode.opponent === "bot" ? "бот" : "второй игрок";
-        upsertLog(`mode:${Date.now()}`, `Режим: ${modeTitle} (${rivalTitle})`, "good");
+        upsertLog(`start:${Date.now()}`, `Старт: ${modeTitle} (${rivalTitle})`, "good");
         render();
     } catch {
-        upsertLog(`mode-err:${Date.now()}`, "Сервер не ответил при смене режима", "bad");
+        upsertLog(`start-err:${Date.now()}`, "Сервер не ответил при запуске игры", "bad");
+    }
+}
+
+async function exitGame() {
+    if (!state) return;
+    try {
+        const response = await fetch(`/games/${encodeURIComponent(state.gameId)}/exit`, { method: "POST" });
+        if (!response.ok) return;
+        state.outcome = await response.json();
+        state.mode = { name: "finished", opponent: "manual", programRunning: false };
+        programmedQueue.length = 0;
+        upsertLog(`exit:${Date.now()}`, "Выход из игры", "bad");
+        render();
+    } catch {
+        upsertLog(`exit-err:${Date.now()}`, "Не удалось выйти из игры", "bad");
     }
 }
 
@@ -812,6 +978,7 @@ games.onchange = () => {
     state = null;
     programmedQueue.length = 0;
     renderedCommandsSignature = "";
+    renderedRuleCommandsSignature = "";
     render();
 };
 ships.onchange = render;
@@ -821,11 +988,11 @@ $("#command-form").onsubmit = event => {
     if (state?.commands?.Move) handleCommandTrigger("Move");
 };
 
-modeButton.onclick = () => {
-    syncDialogRadios();
-    modeDialog.showModal();
-};
-
+modeButton.onclick = openSetupDialog;
+playAgainBtn.onclick = openSetupDialog;
+exitButton.onclick = exitGame;
+ruleHasBounds.onchange = syncBoundsInputs;
+resetRulesBtn.onclick = () => populateDialogFromRules(state?.defaultRules);
 modeCancelBtn.onclick = () => modeDialog.close();
 
 modeForm.onsubmit = async event => {
@@ -833,8 +1000,9 @@ modeForm.onsubmit = async event => {
     const formData = new FormData(modeForm);
     const mode = String(formData.get("mode") || "realtime");
     const opponent = String(formData.get("opponent") || "bot");
+    const rules = readRulesFromDialog();
     modeDialog.close();
-    await applyMode(mode, opponent);
+    await startGame(mode, opponent, rules);
 };
 
 runProgramBtn.onclick = runProgram;
@@ -905,6 +1073,9 @@ document.addEventListener("keydown", event => {
     } else if (event.code === "KeyR" || event.code === "ArrowRight") {
         event.preventDefault();
         if (state?.commands?.Rotate) handleCommandTrigger("Rotate");
+    } else if (event.code === "KeyF") {
+        event.preventDefault();
+        if (state?.commands?.Fire) handleCommandTrigger("Fire");
     }
 });
 

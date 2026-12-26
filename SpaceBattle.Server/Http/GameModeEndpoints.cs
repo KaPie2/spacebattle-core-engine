@@ -22,6 +22,31 @@ public static class GameModeEndpoints
             }
         });
 
+        app.MapPost("/games/{id}/start", (string id, StartGameRequestDto request) =>
+        {
+            if (!runtime.TryGet(id, out _))
+                return Results.NotFound(new { reason = SubmissionReasons.UnknownGame });
+
+            try
+            {
+                var view = modes.StartGame(id, request);
+                return Results.Ok(view);
+            }
+            catch (ArgumentException error)
+            {
+                return Results.BadRequest(new { reason = error.Message });
+            }
+        });
+
+        app.MapPost("/games/{id}/exit", (string id) =>
+        {
+            if (!runtime.TryGet(id, out _))
+                return Results.NotFound(new { reason = SubmissionReasons.UnknownGame });
+
+            var outcome = modes.ExitGame(id);
+            return Results.Ok(outcome);
+        });
+
         app.MapPost("/games/{id}/program", (string id, GameProgramRequestDto request) =>
         {
             if (!runtime.TryGet(id, out _))

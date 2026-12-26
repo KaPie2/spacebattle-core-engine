@@ -24,4 +24,10 @@ public class ShipSnapshot
 
     [JsonPropertyName("fuelConsumption")]
     public int FuelConsumption { get; set; }
+
+    [JsonPropertyName("health")]
+    public int? Health { get; set; }
+
+    [JsonPropertyName("maxHealth")]
+    public int? MaxHealth { get; set; }
 }
