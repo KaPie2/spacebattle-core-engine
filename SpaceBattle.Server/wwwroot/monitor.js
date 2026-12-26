@@ -8,6 +8,11 @@ const games = $("#games");
 const ships = $("#ships");
 const moveButton = $("#move-btn");
 const rotateButton = $("#rotate-btn");
+const transfer = $("#transfer");
+const target = $("#target");
+let peers = {};
+let transferring = false;
+let requestedGame = new URLSearchParams(location.search).get("game");
 const field = $("#field");
 const hudState = $("#state");
 const hudMetrics = $("#hud-metrics");
@@ -331,7 +336,9 @@ function renderHud(currentState, ship) {
 
 function render() {
     const ship = state?.ships.find(s => s.id === ships.value);
-    const enabled = Boolean(channel && ship && state.accepting && state.gameId === games.value);
+    const enabled = Boolean(!transferring && channel && ship && state.accepting && state.gameId === games.value);
+    transfer.disabled = !enabled || !target.value || pending.size > 0;
+    games.disabled = target.disabled = transferring;
     moveButton.disabled = !enabled;
     rotateButton.disabled = !enabled;
     renderField(state);
@@ -381,6 +388,10 @@ async function refresh() {
     try {
         const [load, list] = await Promise.all([get("/workers"), get("/games")]);
         options(games, list.map(g => g.gameId));
+        if (requestedGame && list.some(g => g.gameId === requestedGame)) {
+            games.value = requestedGame;
+            requestedGame = null;
+        }
         if (games.value) {
             const game = await get("/games/" + encodeURIComponent(games.value) + "/state");
             if (game.gameId !== games.value) return;
@@ -391,7 +402,7 @@ async function refresh() {
             state = null;
             options(ships, []);
         }
-        $("#load").textContent = `Воркеры: занято ${load.busyExecutors}, свободно ${load.availableExecutors} · очередь ${load.pending}/${load.capacity}`;
+        $("#load").textContent = `Сервер ${load.serverId} · Воркеры: занято ${load.busyExecutors}, свободно ${load.availableExecutors} · очередь ${load.pending}/${load.capacity}`;
     } catch {
         state = null;
         $("#load").textContent = "Сервер недоступен. Повторяем запрос…";
@@ -406,6 +417,7 @@ async function sendCommand(command) {
     const commandId = crypto.randomUUID();
     const { gameId, generation } = state;
     pending.add(commandId);
+    render();
     try {
         const response = await fetch("/commands", {
             method: "POST", headers: { "Content-Type": "application/json" },
@@ -428,5 +440,49 @@ $("#command-form").onsubmit = event => {
 };
 rotateButton.onclick = () => sendCommand("Rotate");
 
+async function loadPeers() {
+    const response = await fetch("/monitor/peers");
+    if (response.status === 404) return;
+    if (!response.ok) throw new Error();
+    peers = await response.json();
+    options(target, Object.keys(peers));
+    $("#migration").hidden = !target.value;
+    render();
+}
+
+transfer.onclick = async () => {
+    if (transfer.disabled) return;
+    const gameId = state.gameId;
+    const targetServerId = target.value;
+    transferring = true;
+    transfer.textContent = "Переносим…";
+    render();
+    try {
+        const response = await fetch("/monitor/transfer", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ gameId, targetServerId })
+        });
+        if (!response.ok) {
+            log(gameId, `Перенос не подтверждён · HTTP ${response.status}`, "bad");
+            return;
+        }
+        const result = await response.json();
+        if (result.status !== "Completed") {
+            log(result.operationId, result.status === "Rejected" ? "Сервер отклонил перенос" : "Статус переноса требует сверки", "bad");
+            return;
+        }
+        const destination = new URL("/monitor.html", peers[targetServerId]);
+        destination.searchParams.set("game", gameId);
+        location.assign(destination);
+    } catch {
+        log(gameId, "Ответ о переносе не получен. Проверьте оба сервера.", "bad");
+    } finally {
+        transferring = false;
+        transfer.textContent = "Перенести игру";
+        render();
+    }
+};
+
+loadPeers().catch(() => log("Сервер", "Не удалось загрузить список серверов", "bad"));
 connect();
 refresh();

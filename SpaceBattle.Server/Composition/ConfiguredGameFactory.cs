@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using App;
 using SpaceBattle.Lib;
@@ -24,8 +25,8 @@ public sealed class ConfiguredGameFactory
 
     private readonly IGameScopeFactory _scopes;
     private readonly Action<string> _log;
-    private readonly Dictionary<string, IReadOnlyDictionary<string, IDictionary<string, object>>> _objects = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, HashSet<string>> _objectIds = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, IReadOnlyDictionary<string, IDictionary<string, object>>> _objects = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, HashSet<string>> _objectIds = new(StringComparer.Ordinal);
 
     public ConfiguredGameFactory(IGameScopeFactory scopes, Action<string> log)
     {
@@ -67,9 +68,6 @@ public sealed class ConfiguredGameFactory
             values.Add("Ship", new Ship(id, (NVector)values["Position"], (NVector)values["Velocity"],
                 direction, (int)values["FuelLevel"], (int)values["FuelConsumption"], rotation));
         }
-        _objectIds.Add(gameId, objects.Keys.ToHashSet(StringComparer.Ordinal));
-        _objects.Add(gameId, objects);
-        Publish(gameId);
         _scopes.Execute(scope, new CallbackCommand(() =>
         {
             new RegisterAdapterCommand<IMovingObject>().Execute();
@@ -95,9 +93,22 @@ public sealed class ConfiguredGameFactory
             Ioc.Resolve<App.ICommand>("IoC.Register", "Game.Ship",
                 (Func<object[], object>)(args => objects[(string)args[0]]["Ship"])).Execute();
         }));
+        if (!_objects.TryAdd(gameId, objects)) throw new InvalidOperationException("Duplicate game.");
+        _objectIds[gameId] = objects.Keys.ToHashSet(StringComparer.Ordinal);
+        Publish(gameId);
     }
 
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, JsonElement> _published = new();
+    internal void Detach(string id)
+    {
+        _objectIds.TryRemove(id, out _);
+        _objects.TryRemove(id, out _);
+        _published.TryRemove(id, out _);
+    }
+
+    internal GameStateSnapshotDto CaptureDrained(string id) =>
+        new(_objects[id].Values.Select(CaptureShip).ToArray(), []);
+
+    private readonly ConcurrentDictionary<string, JsonElement> _published = new();
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     // Called during setup or by the exclusive executor, never from a GET handler.

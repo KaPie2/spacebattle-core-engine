@@ -17,6 +17,8 @@ var scopes = new GameScopeFactory(() =>
 var games = new ConfiguredGameFactory(scopes, Console.WriteLine) { FollowHeading = options.FollowHeading };
 Func<ICommand, Exception, ICommand> handler =
     (command, error) => Ioc.Resolve<ICommand>("Exception.Handler", command, error);
+var settings = builder.Configuration.GetSection("Migration").Get<MigrationOptions>();
+options.AllowEmptyGames = settings is not null;
 var recovery = new ServerRecoveryBootstrap(options, games, scopes, handler);
 var sessions = recovery.CreateSessions();
 await using var runtime = new GameServerRuntime(options.WorkerCount, options.QueueCapacity,
@@ -24,10 +26,15 @@ await using var runtime = new GameServerRuntime(options.WorkerCount, options.Que
     options.LateCommandCapacity);
 var results = new ResultChannelRegistry(options.MaxResultConnections, options.ResultCapacity);
 var tracking = new CommandResultTracking(results, handler, error => Console.Error.WriteLine(error));
-var submissions = new CommandSubmissionService(new ConfiguredRequestValidator(options.Games),
+var validator = new ConfiguredRequestValidator(options.Games);
+var submissions = new CommandSubmissionService(validator,
     games.CreateCommandFactory(), runtime, tracking);
+using var transport = settings is null ? null : new HttpMigrationTransport(settings, options.ServerId);
+var migration = settings is null ? null : new ServerMigrationService(settings, options, runtime, games, validator,
+    submissions, transport!);
 await using var app = ServerApplication.Build(builder, runtime, submissions, results,
-    TimeSpan.FromMilliseconds(options.ResultSendTimeoutMilliseconds), () => recovery.SaveAfterStopAsync(runtime));
+    TimeSpan.FromMilliseconds(options.ResultSendTimeoutMilliseconds), () => recovery.SaveAfterStopAsync(runtime), migration);
+if (migration is not null) MigrationEndpoints.Map(app, settings!, migration);
 app.MapState(runtime, options, games);
 app.UseStaticFiles();
 await app.RunAsync();

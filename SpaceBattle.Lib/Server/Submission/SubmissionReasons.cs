@@ -2,6 +2,8 @@ namespace SpaceBattle.Lib.Server;
 
 public static class SubmissionReasons
 {
+    public const string Migrating = "Game is being transferred.";
+    public const string DeliveryUncertain = "Remote delivery is uncertain.";
     public const string UnknownGame = "Unknown game.";
     public const string QueueFull = "QueueFull";
     public const string ServerStopped = "ServerStopped";

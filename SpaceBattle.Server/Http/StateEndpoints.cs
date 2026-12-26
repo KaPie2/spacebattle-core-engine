@@ -7,7 +7,6 @@ public static class StateEndpoints
     public static void MapState(this WebApplication app, GameServerRuntime runtime,
         GameServerOptions options, ConfiguredGameFactory factory)
     {
-        var generations = options.Games.ToDictionary(game => game.Id, game => game.Generation);
         var serverId = options.ServerId;
         app.MapGet("/workers", () =>
         {
@@ -24,31 +23,41 @@ public static class StateEndpoints
         });
 
         IEnumerable<GameView> Games() => runtime.Observe().SelectMany(w => w.Games);
-        app.MapGet("/games", () => Results.Ok(Games().Select(game => new
+        app.MapGet("/games", () =>
         {
-            serverId,
-            game.GameId,
-            game.WorkerId,
-            game.Running,
-            game.Accepting,
-            game.Pending,
-            generation = generations[game.GameId]
-        })));
+            lock (options.GameGate)
+            {
+                var generations = options.Games.ToDictionary(game => game.Id, game => game.Generation);
+                return Results.Ok(Games().Select(game => new
+                {
+                    serverId,
+                    game.GameId,
+                    game.WorkerId,
+                    game.Running,
+                    game.Accepting,
+                    game.Pending,
+                    generation = generations[game.GameId]
+                }).ToArray());
+            }
+        });
         app.MapGet("/games/{id}/state", (string id) =>
         {
-            var game = Games().SingleOrDefault(g => g.GameId == id);
-            if (game is null) return Results.NotFound();
-            return Results.Ok(new
+            lock (options.GameGate)
             {
-                serverId,
-                game.GameId,
-                game.WorkerId,
-                game.Running,
-                game.Accepting,
-                game.Pending,
-                generation = generations[id],
-                ships = factory.ReadShips(id)
-            });
+                var game = Games().SingleOrDefault(g => g.GameId == id);
+                if (game is null) return Results.NotFound();
+                return Results.Ok(new
+                {
+                    serverId,
+                    game.GameId,
+                    game.WorkerId,
+                    game.Running,
+                    game.Accepting,
+                    game.Pending,
+                    generation = options.Games.Single(item => item.Id == id).Generation,
+                    ships = factory.ReadShips(id)
+                });
+            }
         });
     }
 }

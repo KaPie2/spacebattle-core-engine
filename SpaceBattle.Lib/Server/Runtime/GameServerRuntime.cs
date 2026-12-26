@@ -48,12 +48,15 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
             throw new ArgumentException("Game assigned to an unknown worker.", nameof(games));
         _workers = new WorkerHost[workerCount];
         _supervisor = new WorkerSupervisor(_router, new ReplacementFactory(this));
-        var sessions = games.ToDictionary(game => game.Id);
+        _controlCapacity = Math.Max(capacity, games.Count);
+        _sessions = games.ToDictionary(game => game.Id);
+        _handler = exceptionHandler;
+        _schedule = Schedule;
         ScheduledGame Schedule(GameSession session) => new ScheduledGame(quantum, TimeProvider.System,
             command => new ScopedGameCommand(scopes, session.Scope, command),
             (_, error) => throw new InvalidOperationException("Command reaction failed.", error));
-        _createHost = (id, ids, generation) => new WorkerHost(id, capacity, games.Count,
-            ids.ToDictionary(key => key, key => Schedule(sessions[key])),
+        _createHost = (id, ids, generation) => new WorkerHost(id, capacity,
+            ids.ToDictionary(key => key, key => Schedule(_sessions[key])),
             scopes.Create(), exceptionHandler, executorsPerWorker, WorkerFailed, this, generation);
 
         for (int index = 0; index < workerCount; index++)
@@ -81,8 +84,10 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
         get { lock (_lifecycle) return _workers.Count(worker => worker.Phase == LifecyclePhase.Running); }
     }
 
-    public bool TryGet(string gameId, out ICommandReceiver receiver) =>
-        _receivers.TryGetValue(gameId, out receiver!);
+    public bool TryGet(string gameId, out ICommandReceiver receiver)
+    {
+        lock (_lifecycle) return _receivers.TryGetValue(gameId, out receiver!);
+    }
 
     public void Start()
     {
@@ -105,11 +110,14 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
         }
     }
 
-    private void Receive(string gameId, ICommand command)
+    private void Receive(string gameId, RoutedReceiver address, ICommand command)
     {
         lock (_lifecycle)
         {
             if (!CanAccept) throw new InvalidOperationException(SubmissionReasons.ServerStopped);
+            if (!_receivers.TryGetValue(gameId, out var current) || current != address)
+                throw new InvalidOperationException(SubmissionReasons.UnknownGame);
+            if (_exports.ContainsKey(gameId)) throw new InvalidOperationException(SubmissionReasons.Migrating);
             if (_routes[gameId].Owner.Failure is not null)
                 throw new InvalidOperationException(SubmissionReasons.ServerStopped);
             var result = _router.Route(gameId, command);
@@ -200,6 +208,6 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
 
     private sealed class RoutedReceiver(GameServerRuntime server, string gameId) : ICommandReceiver
     {
-        public void Receive(ICommand command) => server.Receive(gameId, command);
+        public void Receive(ICommand command) => server.Receive(gameId, this, command);
     }
 }

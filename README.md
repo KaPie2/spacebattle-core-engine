@@ -71,7 +71,7 @@ dotnet run --project SpaceBattle.Server --configuration Release
 curl -i -H "Content-Type: application/json" --data-binary "@SpaceBattle.Server/requests/move.json" http://127.0.0.1:5080/commands
 ```
 
-В Windows PowerShell используйте `curl.exe`, чтобы не вызвать псевдоним PowerShell. Ожидаемый ответ — HTTP `202` и `{"accepted":true,"reason":null,"commandId":"move-1"}`. Он подтверждает принятие команды на обработку. После исполнения в терминале сервера появится `Executed Move` с `position=[1,2]`. Повторный запрос снова выполняет движение; `commandId` сейчас используется для сопоставления ответа и лога, без дедупликации. `generation` должна совпадать с поколением игры в конфигурации; автоматической смены поколений пока нет.
+В Windows PowerShell используйте `curl.exe`, чтобы не вызвать псевдоним PowerShell. Ожидаемый ответ — HTTP `202` и `{"accepted":true,"reason":null,"commandId":"move-1"}`. Он подтверждает принятие команды на обработку. После исполнения в терминале сервера появится `Executed Move` с `position=[3,0]`. Повторный запрос снова выполняет движение; `commandId` сейчас используется для сопоставления ответа и лога, без дедупликации. `generation` должна совпадать с поколением игры в конфигурации; автоматической смены поколений пока нет.
 
 | HTTP | Причина |
 | --- | --- |
@@ -165,7 +165,7 @@ $move.commandId = 'move-after-transfer'
 Invoke-RestMethod "$server/commands" -Method Post -ContentType application/json -Body ($move | ConvertTo-Json)
 ```
 
-Ожидается ответ `Transferred`. Игра `game-1` исчезнет из списка `worker-1` и появится рядом с `game-2` у `worker-2`. В журнале сервера позиция первого корабля последовательно изменится на [1,2] и [2,4]. HTTP 202 подтверждает только приём движения. Для обратного переноса укажите `worker-1`. При ответе 429 игра остаётся у исходного владельца. Разрыв связи не отменяет начатый перенос, поэтому перед повтором проверьте список воркеров.
+Ожидается ответ `Transferred`. Игра `game-1` исчезнет из списка `worker-1` и появится рядом с `game-2` у `worker-2`. В журнале сервера позиция первого корабля последовательно изменится на [3,0] и [6,0]. HTTP 202 подтверждает только приём движения. Для обратного переноса укажите `worker-1`. При ответе 429 игра остаётся у исходного владельца. Разрыв связи не отменяет начатый перенос, поэтому перед повтором проверьте список воркеров.
 
 ## Восстановление и журнал команд
 
@@ -176,12 +176,49 @@ $snapshot = Join-Path $env:TEMP "spacebattle-$([guid]::NewGuid()).json"
 dotnet run --project SpaceBattle.Server --no-launch-profile -- --GameServer:SaveSnapshotPath "$snapshot"
 ```
 
-Откройте [журнал](http://127.0.0.1:5080/monitor.html), отправьте Move в game-1 и сравните commandId у HTTP 202 и результата. Дождитесь позиции [1,2]. Завершите сервер через Ctrl+C и дождитесь выхода процесса. В том же окне выполните
+Откройте [журнал](http://127.0.0.1:5080/monitor.html), отправьте Move в game-1 и сравните commandId у HTTP 202 и результата. Дождитесь позиции [3,0]. Завершите сервер через Ctrl+C и дождитесь выхода процесса. В том же окне выполните
 
 ```powershell
 dotnet run --project SpaceBattle.Server --no-launch-profile -- --GameServer:RestoreSnapshotPath "$snapshot" --GameServer:SaveSnapshotPath "$snapshot"
 ```
 
-Страница переподключится. Проверьте прежние позицию и топливо, отправьте Move и дождитесь [2,4]. При начальном запасе 100 и расходе 1 после двух движений останется 98. Командой dotnet test SpaceBattle.sln -c Release --filter FullyQualifiedName~TransferRecovery можно отдельно проверить перенос, сбой, восстановление координат, топлива и углов. Пути сохранения и загрузки по умолчанию не заданы.
+Страница переподключится. Проверьте прежние позицию и топливо, отправьте Move и дождитесь [6,0]. При начальном запасе 100 и расходе 1 после двух движений останется 98. Командой dotnet test SpaceBattle.sln -c Release --filter FullyQualifiedName~TransferRecovery можно отдельно проверить перенос, сбой, восстановление координат, топлива и углов. Пути сохранения и загрузки по умолчанию не заданы.
 
 Для демонстрации аварии без специальной сетевой команды выполните `dotnet test SpaceBattle.sln -c Release --filter FullyQualifiedName~FatalExecutorFailure_JoinsLiveLeaseBeforeReplacement`. [Контракты API и снимка](documentation/CONTRACTS.md).
+
+## Перенос между двумя серверами
+
+Для показа через интерфейс выполните команды запуска A и B ниже с дополнительным параметром `--Migration:LocalMonitor true` у обоих процессов. Используйте один общий ключ для двух серверов. Например, в PowerShell до запуска обоих узлов задайте `$env:Migration__SharedKey = [guid]::NewGuid().ToString("N")` и скопируйте полученное значение во второй терминал.
+
+Откройте [монитор A](http://127.0.0.1:5080/monitor.html), выберите game-1, нажмите Rotate и Move. После появления позиции [2,2] выберите B и нажмите «Перенести игру». При подтверждении браузер откроет ту же игру на B с новым WebSocket. Повторите Rotate и Move. Ожидаются курс 90°, позиция [2,5] и топливо 98. Для возврата выберите A.
+
+LocalMonitor предназначен для локальной демонстрации на 127.0.0.1. Доступ к управлению переносом получают локальные пользователи компьютера. По умолчанию этот режим выключен.
+
+Запуск из корня без настройки портов и ключей
+
+```powershell
+dotnet test SpaceBattle.sln -c Release --filter "FullyQualifiedName~RemoteTransferProcessTests|FullyQualifiedName~ServerExport"
+```
+
+Для ручной проверки выполните `dotnet build SpaceBattle.sln -c Release`. Откройте три терминала в корне проекта. Задайте одинаковую переменную окружения Migration__SharedKey длиной от 32 символов во всех терминалах. Параметры запуска второго узла переименуют обе стартовые игры, чтобы идентификаторы не пересекались.
+
+```powershell
+# Первый терминал
+dotnet run --project SpaceBattle.Server -c Release --no-build --no-launch-profile -- --GameServer:ServerId A --Migration:Peers:B http://127.0.0.1:5081
+# Второй терминал
+dotnet run --project SpaceBattle.Server -c Release --no-build --no-launch-profile -- --urls http://127.0.0.1:5081 --GameServer:ServerId B --GameServer:Games:0:Id game-3 --GameServer:Games:1:Id game-4 --Migration:Peers:A http://127.0.0.1:5080
+```
+
+В третьем терминале выполните
+
+```powershell
+$headers = @{ 'X-Migration-Key' = $env:Migration__SharedKey }
+$base = 'http://127.0.0.1:5080'
+$result = Invoke-RestMethod "$base/internal/transfers/start" -Method Post -Headers $headers -ContentType application/json -Body '{"gameId":"game-1","targetServerId":"B"}'
+$result
+if ($result.status -eq 'Completed') {
+    Invoke-RestMethod "$base/commands" -Method Post -ContentType application/json -Body '{"gameId":"game-1","command":"Move","arguments":{"objectId":"ship-1"},"generation":0,"commandId":"late"}'
+}
+```
+
+После выполнения команды [состояние на B](http://127.0.0.1:5081/games/game-1/state) покажет позицию [3,0] и топливо 99. Для Indeterminate используйте [сверку операции](documentation/CONTRACTS.md). Пересылка работает для одного перехода без WebSocket-канала. Оба процесса должны продолжать работу до окончания сверки.
