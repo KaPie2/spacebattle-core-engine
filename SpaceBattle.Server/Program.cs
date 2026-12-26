@@ -8,6 +8,7 @@ var builder = WebApplication.CreateBuilder(args);
 var options = builder.Configuration.GetSection("GameServer").Get<GameServerOptions>()
     ?? throw new InvalidOperationException("GameServer configuration is required.");
 
+using var demoCertificate = LaptopDemo.Configure(builder, options);
 var scopes = new GameScopeFactory(() =>
 {
     new RegisterIoCDependencyExceptionHandler().Execute();
@@ -34,6 +35,18 @@ var migration = settings is null ? null : new ServerMigrationService(settings, o
     submissions, transport!);
 await using var app = ServerApplication.Build(builder, runtime, submissions, results,
     TimeSpan.FromMilliseconds(options.ResultSendTimeoutMilliseconds), () => recovery.SaveAfterStopAsync(runtime), migration);
+if (demoCertificate is not null)
+{
+    app.Use(async (context, next) =>
+    {
+        if (context.Connection.LocalPort == 5443 && !context.Request.Path.StartsWithSegments("/internal/transfers"))
+        {
+            context.Response.StatusCode = 404;
+            return;
+        }
+        await next();
+    });
+}
 if (migration is not null) MigrationEndpoints.Map(app, settings!, migration);
 app.MapState(runtime, options, games);
 app.UseStaticFiles();

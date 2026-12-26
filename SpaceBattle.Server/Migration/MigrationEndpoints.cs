@@ -24,8 +24,9 @@ public static class MigrationEndpoints
 
         if (settings.LocalMonitor)
         {
-            var peers = settings.Peers.Where(p => new Uri(p.Value).IsLoopback)
-                .ToDictionary(p => p.Key, p => p.Value);
+            var laptops = !string.IsNullOrEmpty(settings.PeerFingerprint);
+            var peers = settings.Peers.Where(p => laptops || new Uri(p.Value).IsLoopback)
+                .ToDictionary(p => p.Key, p => laptops ? "" : p.Value);
             transfers.MapGet("/monitor/peers", () => Results.Ok(peers));
             transfers.MapPost("/monitor/transfer", async Task<IResult> (HttpContext context, TransferRequest request) =>
             {

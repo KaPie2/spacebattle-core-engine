@@ -13,6 +13,7 @@ const target = $("#target");
 let peers = {};
 let transferring = false;
 let requestedGame = new URLSearchParams(location.search).get("game");
+let knownGames;
 const field = $("#field");
 const hudState = $("#state");
 const hudMetrics = $("#hud-metrics");
@@ -387,7 +388,14 @@ async function get(path) {
 async function refresh() {
     try {
         const [load, list] = await Promise.all([get("/workers"), get("/games")]);
-        options(games, list.map(g => g.gameId));
+        const ids = list.map(g => g.gameId);
+        const incoming = knownGames && ids.find(id => !knownGames.has(id));
+        knownGames = new Set(ids);
+        options(games, ids);
+        if (incoming && !transferring) {
+            games.value = incoming;
+            log(incoming, `Игра прибыла на сервер ${load.serverId}`, "good");
+        }
         if (requestedGame && list.some(g => g.gameId === requestedGame)) {
             games.value = requestedGame;
             requestedGame = null;
@@ -469,6 +477,11 @@ transfer.onclick = async () => {
         const result = await response.json();
         if (result.status !== "Completed") {
             log(result.operationId, result.status === "Rejected" ? "Сервер отклонил перенос" : "Статус переноса требует сверки", "bad");
+            return;
+        }
+        if (!peers[targetServerId]) {
+            log(gameId, `Игра перенесена на ноутбук ${targetServerId}`, "good");
+            state = null;
             return;
         }
         const destination = new URL("/monitor.html", peers[targetServerId]);

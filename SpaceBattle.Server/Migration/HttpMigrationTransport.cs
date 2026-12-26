@@ -6,6 +6,7 @@ namespace SpaceBattle.Server;
 public sealed class MigrationOptions
 {
     public bool LocalMonitor { get; set; }
+    public string? PeerFingerprint { get; set; }
     public string SharedKey { get; set; } = "";
     public Dictionary<string, string> Peers { get; set; } = new();
     public int TimeoutMilliseconds { get; set; } = 5000;
@@ -29,7 +30,20 @@ public sealed class HttpMigrationTransport : IRemoteMigrationTransport, IDisposa
     {
         options.Validate(serverId);
         _options = options;
-        _client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        var handler = new HttpClientHandler { AllowAutoRedirect = false };
+        if (options.PeerFingerprint is { Length: > 0 } fingerprint)
+        {
+            if (options.Peers.Count != 1 || new Uri(options.Peers.Single().Value).Scheme != "https")
+                throw new ArgumentException("Certificate pinning requires one HTTPS peer.");
+            handler.UseProxy = false;
+            handler.ServerCertificateCustomValidationCallback = (_, certificate, _, errors) =>
+                certificate is not null &&
+                (errors & ~System.Net.Security.SslPolicyErrors.RemoteCertificateChainErrors) == 0 &&
+                DateTime.Now >= certificate.NotBefore && DateTime.Now <= certificate.NotAfter &&
+                fingerprint.Equals(certificate.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256),
+                    StringComparison.OrdinalIgnoreCase);
+        }
+        _client = new HttpClient(handler)
         { Timeout = TimeSpan.FromMilliseconds(options.TimeoutMilliseconds) };
         _client.DefaultRequestHeaders.Add("X-Migration-Key", options.SharedKey);
     }
