@@ -50,7 +50,8 @@ public sealed class WorkerBalancingTests
         Assert.Null(strategy.Select([Busy() with
         {
             Games = [new("running", 4, false, true), new("empty", 0, false), new("moving", 2, true)]
-        }, Free()]));
+        },
+            Free()]));
         Assert.Equal(new WorkerMove("waiting", "A", "B"),
             strategy.Select([Busy(), Free("C"), Free() with { Capacity = 2 }]));
     }

@@ -25,8 +25,16 @@ public sealed class ShipServerIntegrationTests
         var session = factory.Create(new GameOptions
         {
             Id = "game",
-            Objects = [new() { Id = "ship", Position = [0, 0], Velocity = [3, 0],
-                Direction = [0, 360], AngleVelocity = [45, 360], FuelLevel = 10, FuelConsumption = 1 }]
+            Objects = [new()
+            {
+                Id = "ship",
+                Position = [0, 0],
+                Velocity = [3, 0],
+                Direction = [0, 360],
+                AngleVelocity = [45, 360],
+                FuelLevel = 10,
+                FuelConsumption = 1
+            }]
         });
         scopes.Execute(session.Scope, new ActionCommand(() =>
         {

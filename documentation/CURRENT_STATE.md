@@ -1,5 +1,12 @@
 # Состояние проекта и границы проверки
 
+## 29.12.2026 — П4, проверка LaptopDemo на базе 1d4cb7e
+
+После основного прогона исправлено форматирование ShipServerIntegrationTests, WorkerBalancingTests и WorkerTransferTests. Повторный запуск `dotnet format SpaceBattle.sln --no-restore --verify-no-changes` — 0.
+
+- `dotnet test SpaceBattle.Lib.Tests -c Release --no-restore -m:1 --filter "FullyQualifiedName~LaptopDemo_HttpsRoundTrip"` — 0, 1/1. На одном компьютере два процесса с HTTPS и два клиента с исходными WebSocket прошли A → B → A. После переноса и возврата проверены один локальный владелец, поколение, ручной режим, позиции и топливо на обоих адресах. После остановки B новая попытка переноса с A вернула 502 до паузы, следующий ход на A дал [12,0].
+- `dotnet build SpaceBattle.sln -c Release --no-restore -m:1` — 0. `dotnet test SpaceBattle.sln -c Release --no-build -m:1 --collect "XPlat Code Coverage" --results-directory artifacts/test-results` — 0, 361/361. Покрытие строк 90,35%, ветвей 77,01%. `dotnet format SpaceBattle.sln --no-restore --verify-no-changes` — 2, те же три файла, что в записи ниже. Серверный код не менялся. Реальная сеть между ноутбуками остаётся непроверенной.
+
 ## 29.12.2026 — прокси монитора поверх 06804dd
 
 В рабочем дереве feature/game-visualization проверены два локальных процесса с HTTPS между ними. В браузере A → B → A с ручным Move через оставшуюся вкладку после каждого переноса дал [3,0], [6,0], [9,0] и 97 топлива. Две физические машины, VPS и аварийная смена владельца не проверялись.
