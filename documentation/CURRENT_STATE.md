@@ -1,5 +1,13 @@
 # Состояние проекта и границы проверки
 
+## 29.12.2026 — прокси монитора поверх 06804dd
+
+В рабочем дереве feature/game-visualization проверены два локальных процесса с HTTPS между ними. В браузере A → B → A с ручным Move через оставшуюся вкладку после каждого переноса дал [3,0], [6,0], [9,0] и 97 топлива. Две физические машины, VPS и аварийная смена владельца не проверялись.
+
+- Целевые dotnet test в Release по RemoteTransferProcessTests, ServerExport, WorkerTransfer, RemoteMigrationContractTests, WebSocket и TransferRecovery — 63/63. Проверены также два канала, программа, переполнение, ошибка исполнения, потеря ответа и отсутствие повтора.
+- `dotnet build SpaceBattle.sln -c Release -m:1 --no-restore` — 0. `dotnet test SpaceBattle.sln -c Release --no-build -m:1 --collect "XPlat Code Coverage" --results-directory artifacts/test-results` — 0, 360/360. Cobertura — 4233/4685 строк (90,35%), 1846/2397 ветвей (77,01%). Порог по ветвям не достигнут.
+- `node --check SpaceBattle.Server/wwwroot/monitor.js` — 0. `dotnet format SpaceBattle.sln --no-restore --verify-no-changes` — 2 из-за прежнего форматирования ShipServerIntegrationTests, WorkerBalancingTests и WorkerTransferTests. С --include по изменённым и новым файлам C# — 0.
+
 ## 26.12.2026 — итоговая проверка поверх 7efd107
 
 `dotnet test SpaceBattle.sln -c Release -m:1 --no-restore --collect "XPlat Code Coverage" --results-directory artifacts/test-results` — exit 0, 357/357. Строки 90,98%, ветви 79,23%. Порог по ветвям не достигнут.

@@ -124,6 +124,60 @@ public sealed partial class HttpServerTests
     }
 
     [Fact]
+    public async Task ServerExport_ReservesBeforeForwarding_AndReportsExecutionFailureOnOriginalChannel()
+    {
+        var key = new string('x', 32);
+        var a = Options();
+        a.ServerId = "A";
+        a.ResultCapacity = 1;
+        var b = Options();
+        b.ServerId = "B";
+        b.Games[0].Id = "other";
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var calls = 0;
+        var factory = new RegisteredGameCommandFactory(new Dictionary<string, Func<CommandRequestDto, SpaceBattle.Lib.ICommand>>
+        {
+            ["Block"] = _ => new TestCommand(() =>
+            {
+                Interlocked.Increment(ref calls);
+                entered.TrySetResult();
+                if (!release.Wait(Timeout)) throw new TimeoutException();
+                throw new InvalidOperationException("private error");
+            })
+        });
+        await using var target = await RunningServer.Start(b, factory, (_, _) => new TestCommand(() => { }),
+            migration: new MigrationOptions { SharedKey = key, Peers = { ["A"] = "http://127.0.0.1:1" } });
+        await using var source = await RunningServer.Start(a, migration: new MigrationOptions
+        {
+            SharedKey = key,
+            Peers = { ["B"] = target.Client.BaseAddress!.ToString() }
+        });
+        var (socket, channel) = await ConnectResults(source);
+        using var client = socket;
+        Assert.Equal(MigrationStatus.Completed, (await source.Migration!.TransferAsync("game-1", "B")).Status);
+        var request = Request("game-1", "slow", "Block") with { ResultChannelId = channel };
+        try
+        {
+            using var invalid = await source.Client.PostAsJsonAsync("/commands", request with { ResultChannelId = "gone" });
+            Assert.Equal(HttpStatusCode.Conflict, invalid.StatusCode);
+            using var accepted = await source.Client.PostAsJsonAsync("/commands", request);
+            Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
+            await entered.Task.WaitAsync(Timeout);
+            using var full = await source.Client.PostAsJsonAsync("/commands", request with { CommandId = "full" });
+            Assert.Equal(HttpStatusCode.TooManyRequests, full.StatusCode);
+            Assert.Equal(SubmissionReasons.ResultChannelFull, (await full.Content.ReadFromJsonAsync<CommandAcceptedResponseDto>())!.Reason);
+        }
+        finally { release.Set(); }
+        var result = await ReadResult(client);
+        Assert.Equal("slow", result.CommandId);
+        Assert.Equal("failed", result.Status);
+        Assert.Equal("execution_failed", result.Error!.Code);
+        Assert.Equal(1, calls);
+        await CloseResults(client);
+    }
+
+    [Fact]
     public async Task ServerExport_UnresolvedTransferBlocksSnapshotAndSecondExport()
     {
         var options = Options();

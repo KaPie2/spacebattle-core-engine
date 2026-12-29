@@ -87,6 +87,8 @@ flowchart LR
 
 При переносе [GameProxy](../SpaceBattle.Lib/Server/Runtime/WorkerTransfers.cs) сохраняет поздние команды в Moving.Late в пределах квоты источника. Старый receiver продолжает использовать тот же прокси. [WorkerEndpoints](../SpaceBattle.Server/Http/WorkerEndpoints.cs) предоставляет оператору просмотр воркеров и ручной перенос. GameWorker.TryRequestRelease и GameScheduler.Release снимают игру на границе кванта. См. [проверки владения](../SpaceBattle.Lib.Tests/Threading/WorkerTransferTests.cs) и [сквозные тесты](../SpaceBattle.Lib.Tests/Server/WorkerTransferHttpTests.cs).
 
+Между процессами [RemoteGameProxy](../SpaceBattle.Server/Migration/RemoteGameProxy.cs) обслуживает старый адрес после подтверждения. [ProxyResultStream](../SpaceBattle.Server/Migration/ProxyResultStream.cs) возвращает решение и результаты с владельца. Проверки — [два процесса](../SpaceBattle.Lib.Tests/Server/RemoteTransferProcessTests.cs) и [квота канала](../SpaceBattle.Lib.Tests/Server/ServerExportTests.cs).
+
 [WorkerBalancingService](../SpaceBattle.Server/Hosting/WorkerBalancingService.cs) передаёт снимки в [WorkerBalancer и SpareExecutorStrategy](../SpaceBattle.Lib/Server/Runtime/WorkerBalancing.cs). GameServerRuntime.TryBalanceAsync проверяет предложение перед общей передачей через GameProxy. [Тесты стратегии](../SpaceBattle.Lib.Tests/Threading/WorkerBalancingTests.cs) используют управляемое время.
 
 ## Радиус изменения

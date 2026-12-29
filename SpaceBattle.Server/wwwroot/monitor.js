@@ -5,6 +5,8 @@ const FIELD_H = 400;
 const PAD = 44;
 
 const games = $("#games");
+const owner = $("#owner");
+let connectedServer;
 const ships = $("#ships");
 const modeButton = $("#mode-btn");
 const exitButton = $("#exit-btn");
@@ -750,6 +752,10 @@ function render() {
     }
 
     const resolving = Boolean(Object.hasOwn(exportsInProgress, games.value));
+    const remote = state && state.serverId !== connectedServer;
+    owner.hidden = !remote;
+    owner.textContent = remote ? `Игра на ${state.serverId} · через ${connectedServer}` : "";
+    migration.hidden = !target.value || Boolean(remote);
     if (!transferring) transfer.textContent = resolving ? "Сверить перенос" : "Перенести игру";
     if (state?.exportTarget) target.value = state.exportTarget;
     const canTransfer = !finished && !state?.mode?.programRunning && channel && ship && state.accepting && state.gameId === games.value;
@@ -845,15 +851,17 @@ async function get(path) {
 async function refresh() {
     try {
         const [load, list, waiting] = await Promise.all([
-            get("/workers"), get("/games"), target.value ? get("/monitor/pending").catch(() => ({})) : {}
+            get("/workers"), get("/games?includeProxies=true"), target.value ? get("/monitor/pending").catch(() => ({})) : {}
         ]);
+        connectedServer = load.serverId;
         exportsInProgress = waiting;
         const ids = list.map(g => g.gameId);
-        const incoming = knownGames && ids.find(id => !knownGames.has(id));
-        knownGames = new Set(ids);
+        const local = list.filter(g => !g.proxied).map(g => g.gameId);
+        const incoming = knownGames && local.find(id => !knownGames.has(id));
+        knownGames = new Set(local);
         options(games, ids);
         if (incoming && !transferring) {
-            games.value = incoming;
+            if (!state || state.gameId === incoming) games.value = incoming;
             upsertLog(`incoming:${incoming}`, `Игра ${incoming} прибыла на ${load.serverId}`, "good");
         }
         if (requestedGame && list.some(g => g.gameId === requestedGame)) {
@@ -928,6 +936,8 @@ async function runProgram() {
             return;
         }
         (result.commandIds || []).forEach((id, idx) => {
+            // A fast first step can arrive over WebSocket before the HTTP admission.
+            if (rowsById.has(id)) return;
             pending.set(id, steps[idx].command);
             upsertLog(id, `${commandLabel(steps[idx].command)} · в программе`, "");
         });
@@ -1059,14 +1069,8 @@ transfer.onclick = async () => {
                 result.status === "Rejected" ? "Игра осталась на этом сервере" : "Проверьте связь и нажмите «Сверить перенос»", "bad");
             return;
         }
-        if (!peers[result.targetServerId]) {
-            upsertLog(`transfer:${gameId}`, `Игра ${gameId} перенесена на ${result.targetServerId}`, "good");
-            state = null;
-            return;
-        }
-        const destination = new URL("/monitor.html", peers[result.targetServerId]);
-        destination.searchParams.set("game", gameId);
-        location.assign(destination);
+        upsertLog(`transfer:${gameId}`, `Игра ${gameId} перенесена на ${result.targetServerId}`, "good");
+        if (state?.gameId === gameId) state = null;
     } catch {
         upsertLog(`transfer:${gameId}`, "Ответ о переносе не получен", "bad");
     } finally {

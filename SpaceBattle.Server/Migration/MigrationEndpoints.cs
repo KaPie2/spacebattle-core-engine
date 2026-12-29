@@ -8,7 +8,7 @@ public sealed record TransferRequest(string GameId, string TargetServerId);
 
 public static class MigrationEndpoints
 {
-    public static void Map(WebApplication app, MigrationOptions settings, ServerMigrationService service)
+    public static RouteGroupBuilder Map(WebApplication app, MigrationOptions settings, ServerMigrationService service)
     {
         var transfers = app.MapGroup("");
         transfers.AddEndpointFilter(async (context, next) =>
@@ -74,5 +74,8 @@ public static class MigrationEndpoints
         routes.MapPost("/{operationId}/resolve", (string operationId) => Results.Json(service.Resolve(operationId)));
         routes.MapPost("/{operationId}/reconcile", async (string operationId) => Results.Json(await service.ReconcileAsync(operationId)));
         routes.MapPost("/commands", (RemoteCommandEnvelope request) => Results.Json(service.SubmitForwarded(request)));
+        var play = routes.MapGroup("/play");
+        play.MapPost("/execute", (ProxySubmission request) => service.ReceiveProxy(request));
+        return play;
     }
 }

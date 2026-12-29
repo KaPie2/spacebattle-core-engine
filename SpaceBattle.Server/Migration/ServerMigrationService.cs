@@ -15,7 +15,9 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
     private readonly RemoteMigrationCoordinator _coordinator;
     private readonly int _timeout;
     private readonly GameModeRegistry? _modes;
-    private readonly Dictionary<string, string> _moved = new();
+    private readonly Dictionary<string, RemoteGameProxy> _moved = new();
+    private readonly ResultChannelRegistry? _results;
+    private readonly CancellationTokenSource _stopProxy = new();
     private readonly Dictionary<string, (string Id, string Target)> _exporting = new();
     private readonly Dictionary<string, (byte[] Fingerprint, RemoteMigrationAck Ack)> _decisions = new();
     private readonly SemaphoreSlim _forwarding;
@@ -24,7 +26,7 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
 
     public ServerMigrationService(MigrationOptions settings, GameServerOptions options, GameServerRuntime runtime,
         ConfiguredGameFactory games, ConfiguredRequestValidator validator, CommandSubmissionService submissions,
-        HttpMigrationTransport transport, GameModeRegistry? modes = null)
+        HttpMigrationTransport transport, GameModeRegistry? modes = null, ResultChannelRegistry? results = null)
     {
         _options = options;
         _runtime = runtime;
@@ -33,6 +35,7 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
         _submissions = submissions;
         _transport = transport;
         _modes = modes;
+        _results = results;
         _coordinator = new(this, transport, (result, error) =>
             Console.Error.WriteLine($"Transfer {result.OperationId} game={result.GameId} target={result.TargetServerId}: {error}"));
         _timeout = settings.TimeoutMilliseconds;
@@ -42,6 +45,7 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
     public void StopAccepting()
     {
         lock (Gate) _stopping = true;
+        _stopProxy.Cancel();
         _modes?.StopAll();
     }
 
@@ -158,7 +162,7 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
             _games.Detach(gameId);
             _modes?.Detach(gameId);
             _options.Games.RemoveAll(game => game.Id == gameId);
-            _moved[gameId] = target;
+            _moved[gameId] = new RemoteGameProxy(gameId, target, _transport, _results, _forwarding, _timeout, _stopProxy.Token);
             _exporting.Remove(gameId);
         }
     }
@@ -258,25 +262,42 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
         }
     }
 
+    internal RemoteGameProxy? Proxy(string id)
+    {
+        lock (Gate) return _moved.GetValueOrDefault(id);
+    }
+
+    internal string[] ProxyIds()
+    {
+        lock (Gate) return _moved.Keys.ToArray();
+    }
+
+    internal IResult ReceiveProxy(ProxySubmission request) =>
+        new ProxyResultStream(request, _results, channel =>
+        {
+            lock (Gate)
+            {
+                if (_stopping) return new(false, SubmissionReasons.ServerStopped);
+                if (!_runtime.TryGet(request.GameId, out _)) return new(false, SubmissionReasons.UnknownGame);
+                if (_exporting.ContainsKey(request.GameId)) return new(false, SubmissionReasons.Migrating);
+                if (request.Program is { } program && request.Command is null && _modes is not null)
+                    return _modes.StartProgram(request.GameId, program with { ResultChannelId = channel });
+                if (request.Command is not { } command || request.Program is not null || command.GameId != request.GameId)
+                    return new(false, SubmissionReasons.InvalidArguments);
+                var accepted = _submissions.Submit(command with { ResultChannelId = channel });
+                return new(accepted.Accepted, accepted.Reason, accepted.Accepted ? [command.CommandId!] : null);
+            }
+        });
+
     public async Task<CommandAcceptedResponseDto> SubmitAsync(CommandRequestDto request)
     {
-        string? target;
+        RemoteGameProxy? proxy;
         lock (Gate)
         {
             if (_stopping) return new(false, SubmissionReasons.ServerStopped, request.CommandId);
-            if (string.IsNullOrWhiteSpace(request.GameId) || !_moved.TryGetValue(request.GameId, out target))
+            if (string.IsNullOrWhiteSpace(request.GameId) || !_moved.TryGetValue(request.GameId, out proxy))
                 return _submissions.Submit(request);
         }
-        if (request.ResultChannelId is not null)
-            return new(false, SubmissionReasons.ResultChannelUnavailable, request.CommandId);
-        if (new CommandRequestValidator().Validate(request) is { } error)
-            return new(false, error, request.CommandId);
-        if (!_forwarding.Wait(0)) return new(false, SubmissionReasons.QueueFull, request.CommandId);
-        try
-        {
-            return await _transport.ForwardAsync(target, new(request.GameId, request.Command, request.Arguments,
-                request.Generation, request.CommandId), CancellationToken.None);
-        }
-        finally { _forwarding.Release(); }
+        return await proxy.SubmitAsync(request);
     }
 }

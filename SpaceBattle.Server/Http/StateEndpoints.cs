@@ -6,7 +6,7 @@ public static class StateEndpoints
 {
     public static void MapState(this WebApplication app, GameServerRuntime runtime,
         GameServerOptions options, ConfiguredGameFactory factory, GameModeRegistry? modes = null,
-        ServerMigrationService? migration = null)
+        ServerMigrationService? migration = null, RouteGroupBuilder? play = null)
     {
         var serverId = options.ServerId;
         app.MapGet("/workers", () =>
@@ -24,12 +24,12 @@ public static class StateEndpoints
         });
 
         IEnumerable<GameView> Games() => runtime.Observe().SelectMany(w => w.Games);
-        app.MapGet("/games", () =>
+        app.MapGet("/games", (bool? includeProxies) =>
         {
             lock (options.GameGate)
             {
                 var generations = options.Games.ToDictionary(game => game.Id, game => game.Generation);
-                return Results.Ok(Games().Select(game => new
+                var list = Games().Select(game => (object)new
                 {
                     serverId,
                     game.GameId,
@@ -38,10 +38,13 @@ public static class StateEndpoints
                     game.Accepting,
                     game.Pending,
                     generation = generations[game.GameId]
-                }).ToArray());
+                }).ToList();
+                if (includeProxies == true && migration is not null)
+                    list.AddRange(migration.ProxyIds().Select(gameId => new { gameId, proxied = true }));
+                return Results.Ok(list);
             }
         });
-        app.MapGet("/games/{id}/state", (string id) =>
+        IResult LocalState(string id)
         {
             lock (options.GameGate)
             {
@@ -68,6 +71,10 @@ public static class StateEndpoints
                     outcome = factory.ReadOutcome(id)
                 });
             }
-        });
+        }
+
+        play?.MapGet("/{id}/state", LocalState);
+        app.MapGet("/games/{id}/state", (string id, CancellationToken token) =>
+            migration?.Proxy(id)?.RequestAsync("state", null, token) ?? Task.FromResult(LocalState(id)));
     }
 }

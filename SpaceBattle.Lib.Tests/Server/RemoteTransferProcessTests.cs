@@ -69,8 +69,9 @@ public sealed class RemoteTransferProcessTests
         var state = await target.Client.GetFromJsonAsync<JsonElement>("/games/game-1/state");
         Assert.Equal("programmed", state.GetProperty("mode").GetProperty("name").GetString());
         Assert.Equal("bot", state.GetProperty("mode").GetProperty("opponent").GetString());
-        using var removed = await source.Client.GetAsync("/games/game-1/state");
-        Assert.Equal(HttpStatusCode.NotFound, removed.StatusCode);
+        await AssertOnlyProxy(source);
+        var oldAddress = await source.Client.GetFromJsonAsync<JsonElement>("/games/game-1/state");
+        Assert.Equal("B", oldAddress.GetProperty("serverId").GetString());
         using var command = await target.Client.PostAsJsonAsync("/commands", Move("game-1", "after-monitor"));
         Assert.Equal(HttpStatusCode.Accepted, command.StatusCode);
         await target.WaitFor("commandId=after-monitor, position=[1,2]");
@@ -120,8 +121,7 @@ public sealed class RemoteTransferProcessTests
         Assert.Equal(MigrationStatus.Completed, result!.Status);
         Assert.Equal(delivered ? 1 : 2, sends.Count);
         Assert.All(sends, id => Assert.Equal(result.OperationId, id));
-        using var removed = await source.Client.GetAsync("/games/game-1/state");
-        Assert.Equal(HttpStatusCode.NotFound, removed.StatusCode);
+        await AssertOnlyProxy(source);
         using var move = await target.Client.PostAsJsonAsync("/commands", Move("game-1", "recovered"));
         Assert.Equal(HttpStatusCode.Accepted, move.StatusCode);
         await target.WaitFor("commandId=recovered, position=[1,2]");
@@ -157,6 +157,8 @@ public sealed class RemoteTransferProcessTests
         await using var target = await Node.Start("target", new Dictionary<string, string> { ["source"] = relay.Urls.Single() }, false);
         await using var source = await Node.Start("source", new Dictionary<string, string> { ["target"] = target.Url }, true);
         receiver = source;
+        var client = await HttpServerTests.ConnectResults(new UriBuilder(source.Url) { Scheme = "ws", Path = "/ws/results" }.Uri);
+        using var originalSocket = client.Socket;
         Assert.NotEqual(source.ProcessId, target.ProcessId);
         using var unauthorized = await source.Client.PostAsJsonAsync("/internal/transfers/start", new TransferRequest("game-1", "target"));
         Assert.Equal(HttpStatusCode.Unauthorized, unauthorized.StatusCode);
@@ -182,16 +184,16 @@ public sealed class RemoteTransferProcessTests
         Assert.Equal("Completed", result.GetProperty("status").GetString());
         var operation = result.GetProperty("operationId").GetString()!;
 
-        using var oldState = await source.Client.GetAsync("/games/game-1/state");
-        Assert.Equal(HttpStatusCode.NotFound, oldState.StatusCode);
+        await AssertOnlyProxy(source);
         var state = await target.Client.GetFromJsonAsync<JsonElement>("/games/game-1/state");
         Assert.Equal(90, state.GetProperty("ships")[0].GetProperty("fuelLevel").GetInt32());
         using var stale = await source.Client.PostAsJsonAsync("/commands", Move("game-1", "stale") with { Generation = 1 });
         Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
         using var channel = await source.Client.PostAsJsonAsync("/commands", Move("game-1", "ws") with { ResultChannelId = "local" });
         Assert.Equal(HttpStatusCode.Conflict, channel.StatusCode);
-        using var late = await source.Client.PostAsJsonAsync("/commands", Move("game-1", "late"));
+        using var late = await source.Client.PostAsJsonAsync("/commands", Move("game-1", "late") with { ResultChannelId = client.Channel });
         Assert.Equal(HttpStatusCode.Accepted, late.StatusCode);
+        Assert.Equal("late", (await HttpServerTests.ReadResult(originalSocket)).CommandId);
         await target.WaitFor("commandId=late, position=[2,4], fuel=80");
         Assert.DoesNotContain(source.Logs, line => line.Contains("commandId=late,"));
         using var duplicate = await target.Client.PostAsJsonAsync("/internal/transfers", Package(operation));
@@ -217,8 +219,9 @@ public sealed class RemoteTransferProcessTests
             using var retry = await target.Client.PostAsync($"/internal/transfers/{pending.OperationId}/reconcile", null);
             Assert.Equal(MigrationStatus.Completed, (await retry.Content.ReadFromJsonAsync<MigrationResult>())!.Status);
         }
-        using var returned = await source.Client.PostAsJsonAsync("/commands", Move("game-1", "returned"));
+        using var returned = await source.Client.PostAsJsonAsync("/commands", Move("game-1", "returned") with { ResultChannelId = client.Channel });
         Assert.Equal(HttpStatusCode.Accepted, returned.StatusCode);
+        Assert.Equal("returned", (await HttpServerTests.ReadResult(originalSocket)).CommandId);
         await source.WaitFor("commandId=returned, position=[4,8], fuel=60");
         using var invalid = await target.Client.PostAsJsonAsync("/internal/transfers",
             Package("invalid") with { State = new([new("bad", [0], [1, 2])]) });
@@ -262,6 +265,101 @@ public sealed class RemoteTransferProcessTests
         var operation = result.GetProperty("operationId").GetString();
         using var reconcile = await source.Client.PostAsync($"/internal/transfers/{operation}/reconcile", null);
         Assert.Equal("Indeterminate", (await reconcile.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task OriginalSockets_GameAndResultsFollowOwner_WithoutReconnect()
+    {
+        await using var target = await Node.Start("B", new() { ["A"] = "http://127.0.0.1:1" }, false);
+        await using var source = await Node.Start("A", new() { ["B"] = target.Url }, true);
+        source.Client.DefaultRequestHeaders.Add("X-Migration-Key", Key);
+        var uri = new UriBuilder(source.Url) { Scheme = "ws", Path = "/ws/results" }.Uri;
+        var first = await HttpServerTests.ConnectResults(uri);
+        using var one = first.Socket;
+        var second = await HttpServerTests.ConnectResults(uri);
+        using var two = second.Socket;
+        using var initial = await source.Client.PostAsJsonAsync("/commands", Move("game-1", "before") with { ResultChannelId = first.Channel });
+        Assert.Equal("before", (await HttpServerTests.ReadResult(one)).CommandId);
+        using var transfer = await source.Client.PostAsJsonAsync("/internal/transfers/start", new TransferRequest("game-1", "B"));
+        Assert.Equal(MigrationStatus.Completed, (await transfer.Content.ReadFromJsonAsync<MigrationResult>())!.Status);
+        await AssertOnlyProxy(source);
+        using var unauthenticated = await target.Client.GetAsync("/internal/transfers/play/game-1/state");
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthenticated.StatusCode);
+
+        var request = Move("game-1", "same-id") with { ResultChannelId = first.Channel };
+        using var stale = await source.Client.PostAsJsonAsync("/commands", request with { Generation = 99 });
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        using var move = await source.Client.PostAsJsonAsync("/commands", request);
+        using var rotate = await source.Client.PostAsJsonAsync("/commands", request with { Command = "Rotate", ResultChannelId = second.Channel });
+        Assert.Equal(HttpStatusCode.Accepted, move.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, rotate.StatusCode);
+        foreach (var socket in new[] { one, two })
+        {
+            var result = await HttpServerTests.ReadResult(socket);
+            Assert.Equal("same-id", result.CommandId);
+            Assert.Equal("succeeded", result.Status);
+        }
+        await target.WaitFor("commandId=same-id, position=[2,4]");
+        var state = await source.Client.GetFromJsonAsync<JsonElement>("/games/game-1/state");
+        Assert.Equal("B", state.GetProperty("serverId").GetString());
+        Assert.DoesNotContain(source.Logs, line => line.Contains("commandId=same-id,"));
+
+        using var mode = await source.Client.PostAsJsonAsync("/games/game-1/mode", new SetGameModeRequestDto("programmed"));
+        mode.EnsureSuccessStatusCode();
+        var step = new ProgramStepRequestDto("Move", request.Arguments);
+        using var program = await source.Client.PostAsJsonAsync("/games/game-1/program",
+            new GameProgramRequestDto(0, [step, step], second.Channel));
+        Assert.Equal(HttpStatusCode.Accepted, program.StatusCode);
+        var ids = (await program.Content.ReadFromJsonAsync<GameProgramResponseDto>())!.CommandIds!;
+        Assert.Equal(2, ids.Count);
+        foreach (var id in ids) Assert.Equal(id, (await HttpServerTests.ReadResult(two)).CommandId);
+        using var exit = await source.Client.PostAsync("/games/game-1/exit", null);
+        exit.EnsureSuccessStatusCode();
+        using var restart = await source.Client.PostAsJsonAsync("/games/game-1/start", new StartGameRequestDto("realtime", "manual"));
+        restart.EnsureSuccessStatusCode();
+    }
+
+    [Fact]
+    public async Task OriginalSocket_LostResultIsUnknown_LostAdmissionIs502_NeitherIsRetried()
+    {
+        await using var relay = WebApplication.CreateBuilder().Build();
+        relay.MapPost("/internal/transfers", (GameMigrationPackage package) =>
+            Results.Json(new RemoteMigrationAck(package.OperationId, RemoteAckStatus.Accepted)));
+        var sends = new ConcurrentQueue<JsonElement>();
+        relay.MapPost("/internal/transfers/play/execute", (JsonElement body) =>
+        {
+            sends.Enqueue(body);
+            return sends.Count == 1
+                ? Results.Text("{\"accepted\":true,\"commandIds\":[\"no-result\"]}\n")
+                : Results.StatusCode(504);
+        });
+        relay.Urls.Add("http://127.0.0.1:0");
+        await relay.StartAsync();
+        await using var source = await Node.Start("A", new() { ["B"] = relay.Urls.Single() }, true);
+        source.Client.DefaultRequestHeaders.Add("X-Migration-Key", Key);
+        var client = await HttpServerTests.ConnectResults(new UriBuilder(source.Url) { Scheme = "ws", Path = "/ws/results" }.Uri);
+        using var socket = client.Socket;
+        using var transfer = await source.Client.PostAsJsonAsync("/internal/transfers/start", new TransferRequest("game-1", "B"));
+        Assert.Equal(MigrationStatus.Completed, (await transfer.Content.ReadFromJsonAsync<MigrationResult>())!.Status);
+        var request = Move("game-1", "no-result") with { ResultChannelId = client.Channel };
+        using var accepted = await source.Client.PostAsJsonAsync("/commands", request);
+        Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
+        var result = await HttpServerTests.ReadResult(socket);
+        Assert.Equal("unknown", result.Status);
+        Assert.Equal("no-result", result.CommandId);
+        using var missing = await source.Client.PostAsJsonAsync("/commands", request with { CommandId = "no-ack" });
+        Assert.Equal(HttpStatusCode.BadGateway, missing.StatusCode);
+        Assert.Equal(2, sends.Count);
+        Assert.All(sends, payload => Assert.DoesNotContain(client.Channel, payload.GetRawText()));
+    }
+
+    private static async Task AssertOnlyProxy(Node source)
+    {
+        var local = await source.Client.GetFromJsonAsync<JsonElement[]>("/games");
+        Assert.DoesNotContain(local!, game => game.GetProperty("gameId").GetString() == "game-1");
+        var visible = await source.Client.GetFromJsonAsync<JsonElement[]>("/games?includeProxies=true");
+        var proxy = Assert.Single(visible!, game => game.GetProperty("gameId").GetString() == "game-1");
+        Assert.True(proxy.GetProperty("proxied").GetBoolean());
     }
 
     private static CommandRequestDto Move(string game, string id) =>
