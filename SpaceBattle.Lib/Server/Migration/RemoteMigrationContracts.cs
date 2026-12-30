@@ -25,6 +25,8 @@ public enum RemoteOperationLookupStatus
     Rejected
 }
 
+public sealed record GameModeSnapshotDto(string Name, string Opponent);
+
 public sealed record GameMigrationPackage(
     string OperationId,
     string GameId,
@@ -32,7 +34,8 @@ public sealed record GameMigrationPackage(
     string TargetServerId,
     [property: JsonRequired] long Generation,
     GameStateSnapshotDto State,
-    [property: JsonRequired] int FormatVersion)
+    [property: JsonRequired] int FormatVersion,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GameModeSnapshotDto? Mode = null)
 {
     // Validate before allocating a game scope. The destination chooses its own worker.
     public void ValidateFor(string serverId)

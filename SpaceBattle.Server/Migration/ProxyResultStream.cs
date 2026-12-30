@@ -1,0 +1,60 @@
+using System.Text.Json;
+using SpaceBattle.Lib.Server;
+
+namespace SpaceBattle.Server;
+
+// Result channel identifiers never cross the process boundary.
+internal sealed record ProxySubmission(string GameId, CommandRequestDto? Command, GameProgramRequestDto? Program,
+    bool ReportResults);
+
+internal sealed class ProxyResultStream(ProxySubmission request, ResultChannelRegistry? channels,
+    Func<string?, GameProgramResponseDto> submit) : IResult
+{
+    internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    internal static readonly TimeSpan ResultTimeout = TimeSpan.FromSeconds(30);
+
+    public async Task ExecuteAsync(HttpContext context)
+    {
+        var response = context.Response;
+        response.ContentType = "application/x-ndjson";
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+        lifetime.CancelAfter(ResultTimeout);
+        async Task WriteAsync<T>(T value)
+        {
+            await response.WriteAsync(JsonSerializer.Serialize(value, Json) + "\n", lifetime.Token);
+            await response.Body.FlushAsync(lifetime.Token);
+        }
+
+        ResultChannel? channel = null;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(request.GameId))
+            {
+                await WriteAsync(new GameProgramResponseDto(false, SubmissionReasons.InvalidArguments));
+                return;
+            }
+            if (request.ReportResults)
+            {
+                try { channel = channels?.Open() ?? throw new InvalidOperationException(SubmissionReasons.ResultChannelUnavailable); }
+                catch (InvalidOperationException error)
+                {
+                    await WriteAsync(new GameProgramResponseDto(false, error.Message));
+                    return;
+                }
+            }
+
+            var admission = submit(channel?.Id);
+            await WriteAsync(admission);
+            if (!admission.Accepted || channel is null) return;
+            foreach (var _ in admission.CommandIds!)
+            {
+                var result = await channel.Messages.ReadAsync(lifetime.Token);
+                await WriteAsync(result);
+                channel.ReleaseSent();
+            }
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (System.Threading.Channels.ChannelClosedException) { }
+        finally { if (channel is not null) channels!.Finish(channel); }
+    }
+}

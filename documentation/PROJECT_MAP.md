@@ -87,6 +87,8 @@ flowchart LR
 
 При переносе [GameProxy](../SpaceBattle.Lib/Server/Runtime/WorkerTransfers.cs) сохраняет поздние команды в Moving.Late в пределах квоты источника. Старый receiver продолжает использовать тот же прокси. [WorkerEndpoints](../SpaceBattle.Server/Http/WorkerEndpoints.cs) предоставляет оператору просмотр воркеров и ручной перенос. GameWorker.TryRequestRelease и GameScheduler.Release снимают игру на границе кванта. См. [проверки владения](../SpaceBattle.Lib.Tests/Threading/WorkerTransferTests.cs) и [сквозные тесты](../SpaceBattle.Lib.Tests/Server/WorkerTransferHttpTests.cs).
 
+Между процессами [RemoteGameProxy](../SpaceBattle.Server/Migration/RemoteGameProxy.cs) обслуживает старый адрес после подтверждения. [ProxyResultStream](../SpaceBattle.Server/Migration/ProxyResultStream.cs) возвращает решение и результаты с владельца. Проверки — [два процесса](../SpaceBattle.Lib.Tests/Server/RemoteTransferProcessTests.cs) и [квота канала](../SpaceBattle.Lib.Tests/Server/ServerExportTests.cs).
+
 [WorkerBalancingService](../SpaceBattle.Server/Hosting/WorkerBalancingService.cs) передаёт снимки в [WorkerBalancer и SpareExecutorStrategy](../SpaceBattle.Lib/Server/Runtime/WorkerBalancing.cs). GameServerRuntime.TryBalanceAsync проверяет предложение перед общей передачей через GameProxy. [Тесты стратегии](../SpaceBattle.Lib.Tests/Threading/WorkerBalancingTests.cs) используют управляемое время.
 
 ## Радиус изменения
@@ -133,6 +135,8 @@ flowchart LR
 [WorkerSupervision](../SpaceBattle.Lib/Server/Runtime/WorkerSupervision.cs) связывает надзор с текущими назначениями [WorkerTransfers](../SpaceBattle.Lib/Server/Runtime/WorkerTransfers.cs). [ConfiguredGameFactory](../SpaceBattle.Server/Composition/ConfiguredGameFactory.cs) подключает Ship в новом и восстановленном scope. [TransferRecoveryTests](../SpaceBattle.Lib.Tests/Server/TransferRecoveryTests.cs) проверяют обе стороны переноса, сбой и JSON.
 
 ## П4. Межсерверный перенос
+
+- [Монитор](../SpaceBattle.Server/wwwroot/monitor.js) использует exportTarget из [состояния](../SpaceBattle.Server/Http/StateEndpoints.cs) для повторной сверки. [Реестр режимов](../SpaceBattle.Server/Modes/GameModeState.cs) приостанавливает режим на время экспорта. [Пакет](../SpaceBattle.Lib/Server/Migration/RemoteMigrationContracts.cs) переносит режим и соперника.
 
 - [ServerTransfers](../SpaceBattle.Lib/Server/Runtime/ServerTransfers.cs) отвечает за паузу, снятие назначения и установку сессии. [Координатор](../SpaceBattle.Lib/Server/Migration/RemoteMigrationCoordinator.cs) применяет подтверждение и результат сверки.
 - [ServerMigrationService](../SpaceBattle.Server/Migration/ServerMigrationService.cs) связывает состояние Ship с локальными маршрутами и решениями получателя. [Внутренние маршруты](../SpaceBattle.Server/Migration/MigrationEndpoints.cs) и [HTTP-клиент](../SpaceBattle.Server/Migration/HttpMigrationTransport.cs) подключаются в Program.

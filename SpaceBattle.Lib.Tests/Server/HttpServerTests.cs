@@ -248,12 +248,12 @@ public sealed partial class HttpServerTests
             if (migration is not null)
             {
                 _transport = new HttpMigrationTransport(migration, options.ServerId);
-                Migration = new ServerMigrationService(migration, options, Runtime, gameFactory, validator, submissions, _transport);
+                Migration = new ServerMigrationService(migration, options, Runtime, gameFactory, validator, submissions, _transport, results: Results);
             }
             App = ServerApplication.Build(builder, Runtime, submissions, Results,
                 TimeSpan.FromMilliseconds(options.ResultSendTimeoutMilliseconds), () => recovery.SaveAfterStopAsync(Runtime), Migration);
-            if (migration is not null) MigrationEndpoints.Map(App, migration, Migration!);
-            App.MapState(Runtime, options, gameFactory);
+            var play = migration is null ? null : MigrationEndpoints.Map(App, migration, Migration!);
+            App.MapState(Runtime, options, gameFactory, migration: Migration, play: play);
         }
 
         public static async Task<RunningServer> Start(GameServerOptions options, IGameCommandFactory? factory = null,

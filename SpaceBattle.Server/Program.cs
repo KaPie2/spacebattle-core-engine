@@ -39,7 +39,7 @@ var modes = new GameModeRegistry(options, games, submissions);
 games.OnGameFinished = (gameId, _) => modes.FinishGame(gameId);
 using var transport = settings is null ? null : new HttpMigrationTransport(settings, options.ServerId);
 var migration = settings is null ? null : new ServerMigrationService(settings, options, runtime, games, validator,
-    submissions, transport!, modes);
+    submissions, transport!, modes, results);
 await using var app = ServerApplication.Build(builder, runtime, submissions, results,
     TimeSpan.FromMilliseconds(options.ResultSendTimeoutMilliseconds), () =>
     {
@@ -58,8 +58,8 @@ if (demoCertificate is not null)
         await next();
     });
 }
-if (migration is not null) MigrationEndpoints.Map(app, settings!, migration);
-app.MapModes(runtime, modes);
-app.MapState(runtime, options, games, modes);
+var play = migration is null ? null : MigrationEndpoints.Map(app, settings!, migration);
+app.MapModes(runtime, modes, migration, play);
+app.MapState(runtime, options, games, modes, migration, play);
 app.UseStaticFiles();
 await app.RunAsync();
