@@ -11,6 +11,8 @@ public sealed class GameExecutorPool : IDisposable
     private readonly Queue<int> _available = new();
     private readonly ConcurrentQueue<Completion> _completed = new();
     private int _started;
+    private int _busy;
+    internal int Busy => Volatile.Read(ref _busy);
     private bool _disposed;
 
     public GameExecutorPool(int count)
@@ -44,9 +46,14 @@ public sealed class GameExecutorPool : IDisposable
         foreach (var slot in _mailboxes[index].GetConsumingEnumerable())
         {
             Exception? failure = null;
+            Interlocked.Increment(ref _busy);
             try { slot.Game.Execute(); }
             catch (Exception error) { failure = error; }
-            finally { _completed.Enqueue(new Completion(index, slot, failure)); }
+            finally
+            {
+                Interlocked.Decrement(ref _busy);
+                _completed.Enqueue(new Completion(index, slot, failure));
+            }
         }
     }
 

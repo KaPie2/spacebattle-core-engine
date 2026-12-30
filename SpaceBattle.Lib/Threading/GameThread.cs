@@ -15,6 +15,7 @@ namespace SpaceBattle.Lib
         private Action _strategy;
 
         public BlockingCollection<ICommand> Queue => _queue;
+        internal Action<Exception>? OnFailure { get; init; }
 
         public GameThread(
             BlockingCollection<ICommand> queue,
@@ -53,6 +54,12 @@ namespace SpaceBattle.Lib
         // основной цикл обработки команд
         private void Run()
         {
+            try { RunLoop(); }
+            catch (Exception error) when (OnFailure is not null) { OnFailure(error); }
+        }
+
+        private void RunLoop()
+        {
             if (_initialScope != null)
             {
                 // установка начальной области видимости для потока
@@ -83,5 +90,10 @@ namespace SpaceBattle.Lib
 
         // ожидание завершения потока
         public void Join() => _thread.Join();
+
+        internal void JoinIfStarted()
+        {
+            if ((_thread.ThreadState & ThreadState.Unstarted) == 0) _thread.Join();
+        }
     }
 }

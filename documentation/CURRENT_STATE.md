@@ -95,3 +95,37 @@ feature/game-executor-pool пересоздана от origin/main fa5dccbc72793
 - `git rev-list --count origin/main..HEAD`: 0. Отслеживание origin/main у feature-ветки снято; коммит, push и merge не выполнялись.
 
 На этой базе нет supervisor. Фатальный сбой прекращает выдачу квантов и приём; остановка join-ит всех старых исполнителей и явно сообщает ошибку, а не успешное выполнение остатка. Автоматическое восстановление не обещается. После отдельного слияния №58 потребуется совместить supervisor с отзывом всех executor-ов; межсерверный capture из №57 должен дождаться возврата кванта. Связанные изменения старой базы сохранены в локальном резерве.
+
+## П1. Перенос между воркерами, 24.12.2026
+
+Локальная ветка feature/game-lifecycle поверх main 27a1ca2. Результаты для незакоммиченных изменений ADR-021. Прежняя реализация №52 не вливалась. После интеграции №59 и №44 сервер использует отдельные потоки исполнения и общий лимит на воркер.
+
+- Целевой прогон WorkerTransferTests, HttpServerTests, GameWorkerTests, GameSchedulerTests и GameExecutorTests — 55 passed. После расширения сценариев фильтр Transfer/WorkerControl/HttpOnlyHost — 18 passed. Оба exit 0.
+- `dotnet format SpaceBattle.sln --verify-no-changes --no-restore` и `dotnet build SpaceBattle.sln --configuration Release --no-restore` — exit 0.
+- `dotnet test SpaceBattle.sln -c Release --no-build --no-restore --collect "XPlat Code Coverage" --results-directory artifacts/game-lifecycle-final` — exit 0, 247 passed, 0 failed/skipped. Отчёт d28f9f03-a7f0-449e-9f8a-412a2925311b — 1601/1642 строк (97,50%), 642/711 ветвей (90,30%). Оба значения строго выше 90% в этом локальном прогоне.
+- Проверены 255 команд до и после начала передачи, квоты, встречные переносы и возврат, переполнение цели, зависимость от завершения кванта, фатальная ошибка и остановка. Kestrel-тест показывает Move → перенос → Move с одним WS-каналом и позицией [2,4]. Операторские маршруты проверены также на хосте без WS.
+- Этот прогон относится к ручному переносу до подключения балансировки.
+
+## П1. Автоматическая балансировка, 24.12.2026
+
+Локальная ветка feature/game-lifecycle поверх 27a1ca2, рабочее дерево с ADR-021 и ADR-022. Результаты до коммита.
+
+- Целевой фильтр Balanc, WorkerTransfer, HttpServerTests, GameWorkerTests, GameSchedulerTests и GameExecutorTests — 66 успешно, exit 0.
+- `dotnet format SpaceBattle.sln --verify-no-changes --no-restore` и `dotnet build SpaceBattle.sln -c Release --no-restore` — exit 0, сборка без предупреждений.
+- `dotnet test SpaceBattle.sln -c Release --no-build --no-restore --collect "XPlat Code Coverage" --results-directory artifacts/game-balance-final` — exit 0, 254 успешно, ошибок и пропусков нет. Отчёт 7cca2df6-e850-458a-8204-32dec174c653, покрыто 1685/1728 строк (97,51%) и 714/787 ветвей (90,72% по Cobertura).
+- Тест с Kestrel подтвердил автоматический перенос game-3 при занятом исполнителе game-1 без ручного HTTP-запроса. Отдельно проверены смена ожидающей игры, пауза, краткий всплеск, смена владельца, исчерпание квоты после замера и остановка. В конфигурации с двумя исполнителями остаток из двух команд дошёл до цели после освобождения квоты.
+- Проверка CI и длительный нагрузочный прогон не проводились. Восстановление после сбоя и передача между процессами остаются отдельными задачами.
+
+## П1. Ревью перед публикацией, 24.12.2026
+
+Ветка feature/game-lifecycle от 27a1ca2. Для АР-05 добавлен отдельный лимит поздних команд одной игры. HTTP-тест при лимите 1 и общей квоте 3 проверяет отказ 429, доступность оставшейся квоты другой игре и исполнение принятых команд.
+
+- Целевой фильтр предыдущего прогона — 67 успешно. Проверка формата и сборка Release без restore завершились с exit 0.
+- `dotnet test SpaceBattle.sln -c Release --no-build --no-restore --collect "XPlat Code Coverage" --results-directory artifacts/game-lifecycle-review` — exit 0, 255 успешно без пропусков. Отчёт 98e4942d-57bf-4871-8341-2d5f14cac3e0, покрыто 1692/1736 строк и 719/791 ветвей. Оба показателя строго выше 90%.
+- В отдельном процессе на localhost получен Transferred. GET /internal/workers подтвердил смену владельца game-1 с worker-1 на worker-2. Журнал двух Move показал позиции [1,2] и [2,4]. Сервер остановлен через Ctrl+C. Длительный нагрузочный прогон не проводился.
+
+## П1. Фазы воркера и сервера, 24.12.2026
+
+Локальная ветка feature/game-lifecycle поверх 5432605. После исправления форматирования 68 целевых тестов прошли, проверка формата и сборка Release без restore завершились с exit 0.
+
+`dotnet test SpaceBattle.sln -c Release --no-build --no-restore --collect "XPlat Code Coverage" --results-directory artifacts/worker-state` — exit 0, 260 успешно без пропусков. Отчёт 6b37d1b0-c827-48f6-99d0-66fe1bb656c0, покрыто 1743/1791 строк и 723/795 ветвей. Проверены остановка до запуска, параллельные вызовы StopAsync, отказ повторного запуска после сбоя, фатальная ошибка при живом исполнителе и при передаче игры. Замена воркера и снимок v2 в этом прогоне не участвовали.

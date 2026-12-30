@@ -3,7 +3,8 @@ namespace SpaceBattle.Lib;
 /// <summary>Dispatcher-owned round-robin queue with exclusive game leases.</summary>
 public sealed class GameScheduler
 {
-    private readonly Queue<GameSlot> _readyGames = new();
+    private readonly LinkedList<GameSlot> _readyGames = new();
+    private readonly Dictionary<GameSlot, Action> _onReturn = new();
     private readonly Dictionary<IScheduledGame, GameSlot> _slots = new(ReferenceEqualityComparer.Instance);
 
     public GameSlot GetSlot(IScheduledGame game)
@@ -19,14 +20,19 @@ public sealed class GameScheduler
         if (slot.State == GameSlotState.Empty && game.HasWork)
         {
             slot.State = GameSlotState.Ready;
-            _readyGames.Enqueue(slot);
+            _readyGames.AddLast(slot);
         }
     }
 
-    public bool TryLease(out GameSlot slot)
+    public bool TryLease(out GameSlot slot) => TryLease(out slot, null);
+
+    internal bool TryLease(out GameSlot slot, Func<IScheduledGame, bool>? releasing)
     {
-        while (_readyGames.TryDequeue(out slot!))
+        while (_readyGames.First is { } first)
         {
+            slot = first.Value;
+            _readyGames.RemoveFirst();
+            if (releasing?.Invoke(slot.Game) == true) continue;
             if (!slot.Game.HasWork) { slot.State = GameSlotState.Empty; continue; }
             slot.State = GameSlotState.Running;
             return true;
@@ -39,7 +45,30 @@ public sealed class GameScheduler
     {
         if (slot.State != GameSlotState.Running) throw new InvalidOperationException("Game has no outstanding lease.");
         slot.ReturnLease();
+        if (_onReturn.Remove(slot, out var release))
+        {
+            if (reschedule) release();
+            return;
+        }
         if (reschedule) NotifyReady(slot.Game);
+    }
+
+    // Called at the transfer marker, on the source dispatcher. Never wait for an executor here.
+    internal void Release(ScheduledGame game, Action detached)
+    {
+        var slot = _slots[game];
+        void Detach()
+        {
+            _slots.Remove(game);
+            detached();
+        }
+        if (slot.State == GameSlotState.Running)
+        {
+            _onReturn.Add(slot, Detach);
+            return;
+        }
+        _readyGames.Remove(slot);
+        Detach();
     }
 
     // Synchronous composition retained for standalone callers, not the server runtime.

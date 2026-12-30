@@ -20,7 +20,8 @@ var sessions = options.Games.Select(games.Create).ToArray();
 Func<ICommand, Exception, ICommand> handler =
     (command, error) => Ioc.Resolve<ICommand>("Exception.Handler", command, error);
 await using var runtime = new GameServerRuntime(options.WorkerCount, options.QueueCapacity,
-    TimeSpan.FromMilliseconds(options.QuantumMilliseconds), sessions, scopes, handler, options.ExecutorsPerWorker);
+    TimeSpan.FromMilliseconds(options.QuantumMilliseconds), sessions, scopes, handler, options.ExecutorsPerWorker,
+    options.LateCommandCapacity);
 var results = new ResultChannelRegistry(options.MaxResultConnections, options.ResultCapacity);
 var tracking = new CommandResultTracking(results, handler, error => Console.Error.WriteLine(error));
 var submissions = new CommandSubmissionService(new ConfiguredRequestValidator(options.Games),
