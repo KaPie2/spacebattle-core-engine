@@ -4,6 +4,7 @@ namespace SpaceBattle.Lib;
 
 public class Ship : IMovingObject, IRotatingObject, IFuelable
 {
+    public const int DefaultHealth = 100;
     private readonly object _id;
     private readonly List<IDomainEvent> _domainEvents = new();
     private NVector _position;
@@ -12,6 +13,8 @@ public class Ship : IMovingObject, IRotatingObject, IFuelable
     private Angle _angleVelocity;
     private int _fuelLevel;
     private int _fuelConsumption;
+    private int _maxHealth;
+    private int _health;
 
     public object Id => _id;
 
@@ -71,6 +74,28 @@ public class Ship : IMovingObject, IRotatingObject, IFuelable
         }
     }
 
+    public int MaxHealth
+    {
+        get => _maxHealth;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
+            _maxHealth = value;
+            if (_health > value) _health = value;
+        }
+    }
+
+    public int Health
+    {
+        get => _health;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value, _maxHealth);
+            _health = value;
+        }
+    }
+
     public Ship(
         object id,
         NVector position,
@@ -78,11 +103,16 @@ public class Ship : IMovingObject, IRotatingObject, IFuelable
         Angle direction,
         int fuelLevel,
         int fuelConsumption,
-        Angle? angleVelocity = null)
+        Angle? angleVelocity = null,
+        int health = DefaultHealth,
+        int maxHealth = DefaultHealth)
     {
         ArgumentNullException.ThrowIfNull(id);
         ArgumentOutOfRangeException.ThrowIfNegative(fuelLevel);
         ArgumentOutOfRangeException.ThrowIfNegative(fuelConsumption);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxHealth);
+        ArgumentOutOfRangeException.ThrowIfNegative(health);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(health, maxHealth);
         ArgumentNullException.ThrowIfNull(position);
         ArgumentNullException.ThrowIfNull(velocity);
         _ = position + velocity;
@@ -95,6 +125,8 @@ public class Ship : IMovingObject, IRotatingObject, IFuelable
         _angleVelocity = angleVelocity ?? new Angle(new int[] { 0, direction.Denominator });
         _fuelLevel = fuelLevel;
         _fuelConsumption = fuelConsumption;
+        _maxHealth = maxHealth;
+        _health = health;
     }
 
     public void Move()
@@ -150,7 +182,9 @@ public class Ship : IMovingObject, IRotatingObject, IFuelable
             Direction = new int[] { Angle.Degrees, Angle.Denominator },
             AngleVelocity = new int[] { AngleVelocity.Degrees, AngleVelocity.Denominator },
             FuelLevel = FuelLevel,
-            FuelConsumption = FuelConsumption
+            FuelConsumption = FuelConsumption,
+            Health = Health,
+            MaxHealth = MaxHealth
         };
     }
 
@@ -175,6 +209,9 @@ public class Ship : IMovingObject, IRotatingObject, IFuelable
             _ => throw new ArgumentException("Снимок корабля содержит некорректную угловую скорость.", nameof(snapshot))
         };
 
+        var maxHealth = snapshot.MaxHealth ?? DefaultHealth;
+        var health = snapshot.Health ?? maxHealth;
+
         return new Ship(
             snapshot.ShipId,
             new NVector(position),
@@ -182,7 +219,9 @@ public class Ship : IMovingObject, IRotatingObject, IFuelable
             new Angle(direction),
             snapshot.FuelLevel,
             snapshot.FuelConsumption,
-            angleVelocity
+            angleVelocity,
+            health,
+            maxHealth
         );
     }
 
