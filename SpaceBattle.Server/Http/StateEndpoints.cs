@@ -1,0 +1,54 @@
+using SpaceBattle.Lib.Server;
+
+namespace SpaceBattle.Server;
+
+public static class StateEndpoints
+{
+    public static void MapState(this WebApplication app, GameServerRuntime runtime,
+        GameServerOptions options, ConfiguredGameFactory factory)
+    {
+        var generations = options.Games.ToDictionary(game => game.Id, game => game.Generation);
+        var serverId = options.ServerId;
+        app.MapGet("/workers", () =>
+        {
+            var workers = runtime.Observe();
+            return Results.Ok(new
+            {
+                serverId,
+                pending = workers.Sum(w => (long)w.Pending),
+                capacity = workers.Sum(w => (long)w.Capacity),
+                busyExecutors = workers.Sum(w => w.BusyExecutors),
+                availableExecutors = workers.Sum(w => w.AvailableExecutors),
+                workers
+            });
+        });
+
+        IEnumerable<GameView> Games() => runtime.Observe().SelectMany(w => w.Games);
+        app.MapGet("/games", () => Results.Ok(Games().Select(game => new
+        {
+            serverId,
+            game.GameId,
+            game.WorkerId,
+            game.Running,
+            game.Accepting,
+            game.Pending,
+            generation = generations[game.GameId]
+        })));
+        app.MapGet("/games/{id}/state", (string id) =>
+        {
+            var game = Games().SingleOrDefault(g => g.GameId == id);
+            if (game is null) return Results.NotFound();
+            return Results.Ok(new
+            {
+                serverId,
+                game.GameId,
+                game.WorkerId,
+                game.Running,
+                game.Accepting,
+                game.Pending,
+                generation = generations[id],
+                ships = factory.ReadShips(id)
+            });
+        });
+    }
+}

@@ -86,7 +86,7 @@ curl -i -H "Content-Type: application/json" --data-binary "@SpaceBattle.Server/r
 
 `Ctrl+C` закрывает приём и дожидается всех принятых команд, после чего потоки завершаются через `Join`. Это кооперативная остановка: бесконечную или зависшую `Execute()` сервер принудительно не прерывает. Команды и обработчики ошибок должны завершаться. Квант проверяется между командами.
 
-Демо рассчитано на локальный запуск; аутентификация здесь не реализована. Восстановление и замена упавшего воркера остаются следующими этапами.
+Демо рассчитано на локальный запуск. Для ручного переноса используется отдельный ключ оператора. Порядок сохранения и восстановления описан в разделе «Восстановление и журнал команд».
 
 ## HTTP-команда и результат по WebSocket
 
@@ -166,3 +166,22 @@ Invoke-RestMethod "$server/commands" -Method Post -ContentType application/json 
 ```
 
 Ожидается ответ `Transferred`. Игра `game-1` исчезнет из списка `worker-1` и появится рядом с `game-2` у `worker-2`. В журнале сервера позиция первого корабля последовательно изменится на [1,2] и [2,4]. HTTP 202 подтверждает только приём движения. Для обратного переноса укажите `worker-1`. При ответе 429 игра остаётся у исходного владельца. Разрыв связи не отменяет начатый перенос, поэтому перед повтором проверьте список воркеров.
+
+## Восстановление и журнал команд
+
+Из корня в PowerShell выберите свободное имя файла. При успешной остановке сервер заменяет указанный файл.
+
+```powershell
+$snapshot = Join-Path $env:TEMP "spacebattle-$([guid]::NewGuid()).json"
+dotnet run --project SpaceBattle.Server --no-launch-profile -- --GameServer:SaveSnapshotPath "$snapshot"
+```
+
+Откройте [журнал](http://127.0.0.1:5080/monitor.html), отправьте Move в game-1 и сравните commandId у HTTP 202 и результата. Дождитесь позиции [1,2]. Завершите сервер через Ctrl+C и дождитесь выхода процесса. В том же окне выполните
+
+```powershell
+dotnet run --project SpaceBattle.Server --no-launch-profile -- --GameServer:RestoreSnapshotPath "$snapshot" --GameServer:SaveSnapshotPath "$snapshot"
+```
+
+Страница переподключится. Проверьте прежние позицию и топливо, отправьте Move и дождитесь [2,4]. При начальном запасе 100 и расходе 1 после двух движений останется 98. Командой dotnet test SpaceBattle.sln -c Release --filter FullyQualifiedName~TransferRecovery можно отдельно проверить перенос, сбой, восстановление координат, топлива и углов. Пути сохранения и загрузки по умолчанию не заданы.
+
+Для демонстрации аварии без специальной сетевой команды выполните `dotnet test SpaceBattle.sln -c Release --filter FullyQualifiedName~FatalExecutorFailure_JoinsLiveLeaseBeforeReplacement`. [Контракты API и снимка](documentation/CONTRACTS.md).

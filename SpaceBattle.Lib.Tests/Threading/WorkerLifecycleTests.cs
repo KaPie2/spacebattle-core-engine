@@ -12,7 +12,7 @@ public sealed class WorkerLifecycleTests
     {
         var scopes = new GameScopeFactory(() => { });
         return new GameServerRuntime(workers, 8, TimeSpan.FromTicks(1),
-            [new("A", scopes.Create()), new("B", scopes.Create())], scopes, (_, error) => throw error, executors);
+            [new("A", scopes.Create()), new("B", scopes.Create())], scopes, (_, error) => throw error, executors, maxWorkerReplacements: 0);
     }
 
     private static ICommandReceiver Address(GameServerRuntime server, string game)

@@ -1,26 +1,5 @@
 # Текущая передача контекста
 
-24.12.2026. Ветка feature/game-lifecycle, PR №60 в main. Изменения жизненного цикла проверены поверх 5432605.
+PR №61, feature/server-resilience. Поверх main a1d7552 (№60 и №53) использована совместная реализация из integration/final-demo f0cec57. Проверены сохранение корабля и фактического владельца, восстановление после переноса и замена воркера при сбое источника или цели. См. [TransferRecoveryTests](../../SpaceBattle.Lib.Tests/Server/TransferRecoveryTests.cs) и [контракты](../CONTRACTS.md).
 
-## Задача
-
-Проверить переходы WorkerHost и GameServerRuntime при остановке, фатальной ошибке и переносе. Supervisor и восстановление остаются отдельными задачами.
-
-## Изменения
-
-- [WorkerHost](../../SpaceBattle.Lib/Server/Runtime/WorkerHost.cs) делегирует запуск, остановку и завершение итерации объектам State. Runtime закрывает приём по своей фазе. Faulted сохраняет причину ошибки. До завершения StopAsync исполнитель ещё может работать.
-- [WorkerLifecycleTests](../../SpaceBattle.Lib.Tests/Threading/WorkerLifecycleTests.cs) проверяют повторные вызовы, отказ после сбоя, активный квант, завершение работы исправного воркера и сбой цели во время переноса.
-
-- В [WorkerTransfers](../../SpaceBattle.Lib/Server/Runtime/WorkerTransfers.cs) постоянный GameProxy и объекты состояний Assigned/Moving. Планировщик сохраняет независимый цикл Empty/Ready/Running. Переходы и обоснование — ADR-021 в [DECISIONS](../../DECISIONS.md).
-- GameWorker и GameScheduler снимают готовую игру или ждут возврата кванта по событию. Входной маркер упорядочен после прежних доставок. Поздние команды ограничены LateCommandCapacity на игру и общей квотой источника. Прежний receiver остаётся действительным.
-- При отказе цели восстанавливается источник, при успехе меняется владелец и переносится квота. Штатная остановка дожидается начатых передач. При фатальном сбое автоматического восстановления здесь нет.
-- [WorkerEndpoints](../../SpaceBattle.Server/Http/WorkerEndpoints.cs) предоставляет оператору просмотр назначений и перенос. По умолчанию выключено. Настройка и сценарий двух Move — [README](../../README.md).
-- В [appsettings.json](../../SpaceBattle.Server/appsettings.json) включена балансировка по ADR-022. [Фоновая служба](../../SpaceBattle.Server/Hosting/WorkerBalancingService.cs) запрашивает [стратегию](../../SpaceBattle.Lib/Server/Runtime/WorkerBalancing.cs) раз в секунду. После трёх подтверждений пары воркеров она пробует передать ожидающую игру. Общая пауза между попытками 30 секунд. Ключ оператора не требуется.
-- TryBalanceAsync проверяет актуальность предложения и использует тот же GameProxy. TryRequestRelease исключает гонку с выдачей кванта. Для демонстрации использовать AutoBalance_MovesWaitingGame из README. В демо две игры на четыре исполнителя, поэтому обычные Move не создают требуемую нагрузку.
-- Изменены AGENTS, навыки SOLID и server-contracts, карта, спецификация, контракты и roadmap. State выбирается при зависимости нескольких действий от режима, проверки аргументов и квот сохраняются.
-
-## Проверки и продолжение
-
-Целевые тесты, format verify, Release build и полный XPlat прошли с exit 0. Измерения и границы проверки — [CURRENT_STATE](../CURRENT_STATE.md), раздел П1 о фазах. Для повторной проверки документов использовать python -B scripts/check_harness.py и git diff --check.
-
-При интеграции снимка с новой моделью фаз заменить проверку прежнего _started в CaptureStoppedSnapshot и повторно проверить отказ до запуска и при ошибке. При замене воркера дождаться завершения всех его потоков. Одного статуса Faulted для передачи владения недостаточно.
+В изолированной сборке Release прошли 320 тестов с XPlat Code Coverage, сборка и dotnet format --verify-no-changes. Следующий этап после слияния №61 — сверить базу №62 с main. Межсерверный перенос проверяется отдельно.

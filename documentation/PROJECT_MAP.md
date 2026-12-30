@@ -50,7 +50,7 @@ flowchart TD
   Registry --> Receiver
 ```
 
-`SpaceBattle.sln` содержит Lib, Server и Tests. У Lib есть Roslyn 5.9.0 и ссылки на две учебные DLL. `System.Text.Json` используется серверными DTO. ASP.NET Core хост реализован в SpaceBattle.Server; persistence и supervision ещё не реализованы.
+`SpaceBattle.sln` содержит Lib, Server и Tests. У Lib есть Roslyn 5.9.0 и ссылки на две учебные DLL. `System.Text.Json` используется серверными DTO. ASP.NET Core хост реализован в SpaceBattle.Server; сохранение и надзор описаны ниже в разделе feature/server-resilience.
 
 ## Путь исполнения: имеющиеся части и недостающие связи
 
@@ -73,7 +73,7 @@ flowchart LR
   Channel --> Sender[Async WebSocket sender]
 ```
 
-При resultChannelId сервис приёма резервирует место до передачи в runtime и создаёт ReportingCommand. Она исполняет исходную команду и реакцию внутри игрового scope, затем публикует неизменяемый DTO; отдельный sender отправляет его по WS. Без канала остаётся прежний HTTP-путь. `GameServerRuntime` связывает registry с router, передаёт отказы, ограничивает весь незавершённый backlog на воркер и собирает GameThread/GameWorker. Игровые зависимости разрешаются при исполнении в scope игры; квант оборачивается ScopedGameCommand через GameScopeFactory.Execute. Новые сетевые тесты написаны, но ещё не выполнены.
+При resultChannelId сервис приёма резервирует место до передачи в runtime и создаёт ReportingCommand. Она исполняет исходную команду и реакцию внутри игрового scope, затем публикует неизменяемый DTO; отдельный sender отправляет его по WS. Без канала остаётся прежний HTTP-путь. `GameServerRuntime` связывает registry с router, передаёт отказы, ограничивает весь незавершённый backlog на воркер и собирает GameThread/GameWorker. Игровые зависимости разрешаются при исполнении в scope игры; квант оборачивается ScopedGameCommand через GameScopeFactory.Execute. Результаты сетевых тестов см. в CURRENT_STATE.
 
 ## Три очереди: кто владеет чем
 
@@ -104,7 +104,7 @@ flowchart LR
 
 ## Что не искать как готовую реализацию
 
-На базовом SHA нет WebSocket endpoint, GameProxy, supervisor, восстановления JSON в работающий сервер, агрегата Ship, Fuel/TransactionManager, SoftStopCommand/HardStopCommand. `StopCommand` — остановка вложенного действия. `NVector` расположен в файле `Geometry/Vector.cs`, `RepeatOnceCommand` — в `IoC/RepeatedCommand.cs`, DTO/интерфейсы/сериализатор — совместно в `Server/Submission/CommandSubmission.cs`.
+В feature/server-resilience нет переноса GameProxy из №60 и агрегата Ship из №53. `StopCommand` — остановка вложенного действия. `NVector` расположен в файле `Geometry/Vector.cs`, `RepeatOnceCommand` — в `IoC/RepeatedCommand.cs`, DTO/интерфейсы/сериализатор — совместно в `Server/Submission/CommandSubmission.cs`.
 
 
 ## HTTP-хост в рабочем дереве
@@ -121,3 +121,13 @@ flowchart LR
 [GameSlot](../SpaceBattle.Lib/Threading/GameSlot.cs) хранит Empty/Ready/Running и поступления во время исполнения. [GameScheduler](../SpaceBattle.Lib/Threading/GameScheduler.cs) выдаёт и возвращает эксклюзивный квант. [GameExecutorPool](../SpaceBattle.Lib/Threading/GameExecutorPool.cs) содержит фиксированные потоки, mailbox на один квант и события завершения. GameWorker обрабатывает события на диспетчере; GameServerRuntime запускает и присоединяет весь пул.
 
 [GameExecutorTests](../SpaceBattle.Lib.Tests/Threading/GameExecutorTests.cs) проверяет владение, FIFO, scopes, backlog, остановку и фатальный сбой; HTTP/WebSocket тестируются с двумя executor-ами на одном воркере. База — main fa5dccb, без supervisor/recovery и межсерверного переноса из отдельных PR.
+
+## Ветка feature/server-resilience, база main 27a1ca2
+
+- [WorkerHost](../SpaceBattle.Lib/Server/Runtime/WorkerHost.cs) управляет пулом и учётом принятых команд. [WorkerSupervisor](../SpaceBattle.Lib/Threading/WorkerSupervisor.cs) меняет владельца после join. [GameExecutorTests](../SpaceBattle.Lib.Tests/Threading/GameExecutorTests.cs) блокирует второго исполнителя при аварии.
+- [ServerRecoveryBootstrap](../SpaceBattle.Server/Composition/ServerRecoveryBootstrap.cs) связывает [строителей снимка](../SpaceBattle.Lib/Server/Snapshots/ServerSnapshotBuilders.cs) с конфигурацией и игровыми scopes. Сквозные сценарии — [ServerRecoveryHttpTests](../SpaceBattle.Lib.Tests/Server/ServerRecoveryHttpTests.cs).
+- [StateEndpoints](../SpaceBattle.Server/Http/StateEndpoints.cs) объединяет метрики runtime и опубликованные копии ConfiguredGameFactory. [Журнал](../SpaceBattle.Server/wwwroot/monitor.js) опрашивает API и принимает результаты WebSocket. Запуск описан в [README](../README.md).
+
+## Совместная проверка задач 1–3
+
+[WorkerSupervision](../SpaceBattle.Lib/Server/Runtime/WorkerSupervision.cs) связывает надзор с текущими назначениями [WorkerTransfers](../SpaceBattle.Lib/Server/Runtime/WorkerTransfers.cs). [ConfiguredGameFactory](../SpaceBattle.Server/Composition/ConfiguredGameFactory.cs) подключает Ship в новом и восстановленном scope. [TransferRecoveryTests](../SpaceBattle.Lib.Tests/Server/TransferRecoveryTests.cs) проверяют обе стороны переноса, сбой и JSON.

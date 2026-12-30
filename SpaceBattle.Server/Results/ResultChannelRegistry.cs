@@ -68,6 +68,29 @@ public sealed class ResultChannelRegistry : ICommandResultChannels
         lock (_gate) _stopping = true;
     }
 
+    // Terminal runtime failure: no execution result is promised for abandoned work.
+    public void AbortAll()
+    {
+        lock (_gate)
+        {
+            _stopping = true;
+            _channels.Clear();
+            foreach (var channel in _sessions)
+            {
+                channel.Close();
+                channel.Abort();
+            }
+        }
+    }
+
+    public async Task AbortAsync(TimeSpan timeout)
+    {
+        AbortAll();
+        Task finished;
+        lock (_gate) finished = Task.WhenAll(_sessions.Select(channel => channel.Finished));
+        await finished.WaitAsync(timeout);
+    }
+
     // Called only after runtime drain, when all accepted commands have published.
     public async Task DrainAsync(TimeSpan timeout)
     {

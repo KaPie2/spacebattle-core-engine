@@ -11,14 +11,27 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
     public LifecyclePhase Phase { get { lock (_lifecycle) return _phase; } }
     private bool CanAccept => _phase == LifecyclePhase.Running;
     private Task? _shutdown;
+    private readonly int _maxWorkerReplacements;
+    private readonly Func<string, IReadOnlyList<string>, int, WorkerHost> _createHost;
+    private readonly WorkerSupervisor _supervisor;
+    private readonly CancellationTokenSource _monitorStop = new();
+    private Task? _monitor;
+    public int RecoveredWorkerCount => Volatile.Read(ref _replacements);
+    private Exception? _recoveryError;
+    private int _replacements;
+    private readonly TaskCompletionSource<Exception> _recoveryFailure = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public Task<Exception> RecoveryFailure => _recoveryFailure.Task;
 
     public GameServerRuntime(int workerCount, int capacity, TimeSpan quantum,
         IReadOnlyList<GameSession> games, IGameScopeFactory scopes,
         Func<ICommand, Exception, ICommand> exceptionHandler, int executorsPerWorker = 1,
-        int lateCommandCapacity = DefaultLateCommandCapacity)
+        int lateCommandCapacity = DefaultLateCommandCapacity, int maxWorkerReplacements = 3)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(lateCommandCapacity);
         _lateCommandCapacity = lateCommandCapacity;
+        ArgumentOutOfRangeException.ThrowIfNegative(maxWorkerReplacements);
+        _maxWorkerReplacements = maxWorkerReplacements;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(executorsPerWorker);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(workerCount);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
@@ -34,23 +47,32 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
         if (games.Any(game => game.WorkerId is { } id && !workerIds.Contains(id)))
             throw new ArgumentException("Game assigned to an unknown worker.", nameof(games));
         _workers = new WorkerHost[workerCount];
+        _supervisor = new WorkerSupervisor(_router, new ReplacementFactory(this));
+        var sessions = games.ToDictionary(game => game.Id);
+        ScheduledGame Schedule(GameSession session) => new ScheduledGame(quantum, TimeProvider.System,
+            command => new ScopedGameCommand(scopes, session.Scope, command),
+            (_, error) => throw new InvalidOperationException("Command reaction failed.", error));
+        _createHost = (id, ids, generation) => new WorkerHost(id, capacity, games.Count,
+            ids.ToDictionary(key => key, key => Schedule(sessions[key])),
+            scopes.Create(), exceptionHandler, executorsPerWorker, WorkerFailed, this, generation);
+
         for (int index = 0; index < workerCount; index++)
         {
             var assigned = games.Where((game, gameIndex) => game.WorkerId is { } id
                 ? id == workerIds[index] : gameIndex % workerCount == index).ToArray();
-            var scheduled = assigned.ToDictionary(game => game.Id, game => new ScheduledGame(
-                quantum, TimeProvider.System,
-                command => new ScopedGameCommand(scopes, game.Scope, command), exceptionHandler));
-            var host = new WorkerHost(workerIds[index], capacity, games.Count, scheduled,
-                scopes.Create(), exceptionHandler, executorsPerWorker, WorkerFailed);
+            var host = _createHost(workerIds[index], assigned.Select(g => g.Id).ToArray(), 0);
             _workers[index] = host;
             foreach (var game in assigned)
             {
-                var proxy = new GameProxy(this, game.Id, scheduled[game.Id], host, exceptionHandler);
+                var proxy = new GameProxy(this, game, host, exceptionHandler);
                 _routes.Add(game.Id, proxy);
                 _router.SetRoute(game.Id, proxy);
                 _receivers.Add(game.Id, new RoutedReceiver(this, game.Id));
+                foreach (var command in game.RestoredGame?.DrainPendingCommands() ?? Array.Empty<ICommand>())
+                    if (!proxy.TryEnqueue(new GameCommandMessage(game.Id, command)))
+                        throw new ArgumentException("Snapshot pending commands exceed worker capacity.", nameof(games));
             }
+            _supervisor.RegisterWorker(host);
         }
     }
 
@@ -72,6 +94,7 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
             {
                 foreach (var worker in _workers) worker.Start();
                 _phase = LifecyclePhase.Running;
+                if (_maxWorkerReplacements > 0) _monitor = MonitorAsync();
             }
             catch
             {
@@ -87,6 +110,8 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
         lock (_lifecycle)
         {
             if (!CanAccept) throw new InvalidOperationException(SubmissionReasons.ServerStopped);
+            if (_routes[gameId].Owner.Failure is not null)
+                throw new InvalidOperationException(SubmissionReasons.ServerStopped);
             var result = _router.Route(gameId, command);
             if (result != CommandRoutingResult.Accepted)
                 throw new InvalidOperationException(result == CommandRoutingResult.QueueFull
@@ -110,33 +135,62 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
         lock (_lifecycle)
         {
             failed.MarkFaulted(error);
-            _phase = LifecyclePhase.Faulted;
-            FailTransfers();
-            foreach (var worker in _workers) worker.RequestStop();
+            if (_maxWorkerReplacements > 0)
+            {
+                foreach (var route in _routes.Values) route.WorkerFailed(failed);
+                return;
+            }
+            FailRecovery(error);
         }
     }
 
     private async Task StopWorkersAsync(bool wasRunning = false)
     {
-        // Admission is closed under _lifecycle. A target with no work must not exit mid-transfer.
-        await Task.WhenAll(_transfers.Values.Select(t => t.Task)).ConfigureAwait(false);
-        lock (_lifecycle)
-        {
+        _monitorStop.Cancel();
+        var transfers = Task.WhenAll(_transfers.Values.Select(t => t.Task));
+        if (transfers.IsCompleted)
             foreach (var worker in _workers) worker.RequestStop();
+        // Keep recovering during shutdown, including when a transfer depends on a failed worker.
+        await Task.Yield();
+        if (_monitor is not null) await _monitor.ConfigureAwait(false);
+        try
+        {
+            while (true)
+            {
+                lock (_lifecycle)
+                {
+                    if (_recoveryError is not null || !wasRunning) break;
+                    if (transfers.IsCompleted)
+                    {
+                        foreach (var worker in _workers) worker.RequestStop();
+                        if (_workers.All(worker => worker.Pending == 0)) break;
+                    }
+                    if (_maxWorkerReplacements > 0) Recover();
+                }
+                await Task.Delay(5).ConfigureAwait(false);
+            }
         }
-        // Join only after closing admission. Never hold a lock required by game commands.
-        await Task.Run(() =>
+        catch (Exception error)
+        {
+            lock (_lifecycle) FailRecovery(error);
+        }
+        finally
         {
             foreach (var worker in _workers)
             {
                 worker.JoinAndDispose();
                 lock (_lifecycle) worker.MarkJoined();
             }
-            var failures = _workers.Select(worker => worker.Failure).OfType<Exception>().ToArray();
-            if (failures.Length > 0) throw new AggregateException("Game execution failed; pending work was not completed.", failures);
-        }).ConfigureAwait(false);
+        }
         lock (_lifecycle)
         {
+            var failures = _workers.Select(worker => worker.Failure).OfType<Exception>().ToList();
+            if (_recoveryError is not null && !failures.Contains(_recoveryError)) failures.Add(_recoveryError);
+            if (failures.Count > 0)
+            {
+                _phase = LifecyclePhase.Faulted;
+                throw new AggregateException("Game execution failed; pending work was not completed.", failures);
+            }
             if (wasRunning) _stoppedRoutes = _routes.ToDictionary(pair => pair.Key, pair => pair.Value.Owner.Id);
             _phase = LifecyclePhase.Stopped;
         }
@@ -147,15 +201,5 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
     private sealed class RoutedReceiver(GameServerRuntime server, string gameId) : ICommandReceiver
     {
         public void Receive(ICommand command) => server.Receive(gameId, command);
-    }
-
-    private sealed class PendingCommand(ICommand inner,
-        Func<ICommand, Exception, ICommand> exceptionHandler, Action completed) : ICommand
-    {
-        public void Execute()
-        {
-            try { CommandExecution.Execute(inner, exceptionHandler); }
-            finally { completed(); }
-        }
     }
 }

@@ -103,6 +103,8 @@ public sealed class GameWorker : IWorkerInbox
         }
     }
 
+    internal ScheduledGame RegisteredGame(string id) => _games[id];
+
     internal bool HasLease(string id)
     {
         lock (_leaseGate) return _games.TryGetValue(id, out var game) && _leased.Contains(game);
