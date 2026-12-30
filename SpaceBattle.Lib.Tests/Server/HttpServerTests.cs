@@ -179,6 +179,9 @@ public sealed partial class HttpServerTests
     public void ConfigurationRejectsInvalidWorkersAndObjectDimensions()
     {
         var options = Options();
+        options.LateCommandCapacity = 0;
+        Assert.Throws<ArgumentException>(options.Validate);
+        options.LateCommandCapacity = 1;
         options.WorkerCount = 0;
         Assert.Throws<ArgumentException>(options.Validate);
         options.WorkerCount = 1;
@@ -213,7 +216,7 @@ public sealed partial class HttpServerTests
         public HttpClient Client { get; } = new() { Timeout = Timeout };
 
         private RunningServer(GameServerOptions options, IGameCommandFactory? overrideFactory,
-            Func<ICommand, Exception, ICommand>? overrideHandler)
+            Func<ICommand, Exception, ICommand>? overrideHandler, string? workerKey, bool balancing)
         {
             options.Validate();
             Action<string> log = message => _logs.Writer.TryWrite(message);
@@ -227,9 +230,13 @@ public sealed partial class HttpServerTests
             Func<ICommand, Exception, ICommand> handler = overrideHandler ??
                 ((command, error) => Ioc.Resolve<ICommand>("Exception.Handler", command, error));
             Runtime = new GameServerRuntime(options.WorkerCount, options.QueueCapacity,
-                TimeSpan.FromMilliseconds(options.QuantumMilliseconds), _sessions, _scopes, handler, options.ExecutorsPerWorker);
+                TimeSpan.FromMilliseconds(options.QuantumMilliseconds), _sessions, _scopes, handler,
+                options.ExecutorsPerWorker, options.LateCommandCapacity);
             Results = new ResultChannelRegistry(options.MaxResultConnections, options.ResultCapacity);
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
+            builder.Configuration["WorkerControl:Key"] = workerKey;
+            builder.Configuration["GameServer:Balancing:Enabled"] = balancing.ToString();
+            builder.Configuration["GameServer:Balancing:IntervalMilliseconds"] = "20";
             builder.WebHost.UseUrls("http://127.0.0.1:0");
             builder.Logging.ClearProviders();
             var submissions = new CommandSubmissionService(new ConfiguredRequestValidator(options.Games),
@@ -240,9 +247,9 @@ public sealed partial class HttpServerTests
         }
 
         public static async Task<RunningServer> Start(GameServerOptions options, IGameCommandFactory? factory = null,
-            Func<ICommand, Exception, ICommand>? handler = null)
+            Func<ICommand, Exception, ICommand>? handler = null, string? workerKey = null, bool balancing = false)
         {
-            var server = new RunningServer(options, factory, handler);
+            var server = new RunningServer(options, factory, handler, workerKey, balancing);
             try
             {
                 await server.App.StartAsync();
