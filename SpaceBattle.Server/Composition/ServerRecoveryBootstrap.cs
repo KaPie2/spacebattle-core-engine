@@ -47,7 +47,8 @@ public sealed class ServerRecoveryBootstrap(GameServerOptions options, Configure
             throw new InvalidOperationException("Snapshot backlog exceeds worker capacity.");
         var restore = new RestoredServerBuilder(scopes, games.CreateCommandFactory(),
             TimeSpan.FromMilliseconds(options.QuantumMilliseconds), handler,
-            configureGame: (id, scope, objects) => games.Attach(id, scope, objects, registerObjectLookup: false));
+            configureGamePolicy: (id, scope, objects, rules, commands) =>
+                games.Attach(id, scope, objects, registerObjectLookup: false, rules: rules, commands: commands));
         ServerSnapshotReader.Read(snapshot, restore);
         var state = restore.Build();
         _generation = state.Generation;

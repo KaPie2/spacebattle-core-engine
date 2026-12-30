@@ -1,5 +1,7 @@
 # Текущая передача контекста
 
-PR №62 в main (645cf72) объединяет перенос из feature/server-migration (1b9eb82) с принятыми №53, №60 и №61. Сервер завершает принятую работу одной игры, передаёт снимок по HTTP и меняет маршрут после подтверждения. При неопределённом результате игра ждёт сверки. См. [ADR-025](../../DECISIONS.md), [порядок запуска](../../README.md) и [контракты](../CONTRACTS.md).
+На базе `ed27e33` добавлены [игровое поле](../../SpaceBattle.Server/wwwroot/monitor.html), управление кораблями в реальном времени и выполнение программы команд. Отображаются курс, траектория, топливо и здоровье. Реализованы стрельба, урон при столкновениях и завершение игры. Добавлен запуск двух серверов по HTTPS в конфигурации LaptopDemo.
 
-В Release прошли 345 тестов, включая [проверки двух процессов](../../SpaceBattle.Lib.Tests/Server/RemoteTransferProcessTests.cs), и проверка форматирования. Поздние команды поддерживают один переход без локального канала результатов. Проксирование WebSocket и интерфейс двух ноутбуков развиваются в feature/game-visualization.
+До старта игры [редактор](../../SpaceBattle.Server/wwwroot/monitor.js) отправляет правила на проверку через `POST /games/{id}/rules/validate`. [Обработчик](../../SpaceBattle.Server/Http/GameModeEndpoints.cs) проверяет наличие локальной игры и передаёт текст в [GameModeState](../../SpaceBattle.Server/Modes/GameModeState.cs).
+
+В Release прошли 354 теста, включая [правила и команды](../../SpaceBattle.Lib.Tests/Server/RulesAndCommandsTests.cs) и [перенос между процессами](../../SpaceBattle.Lib.Tests/Server/RemoteTransferProcessTests.cs). Проверены форматирование и синтаксис monitor.js.

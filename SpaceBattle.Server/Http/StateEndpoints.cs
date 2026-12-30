@@ -5,7 +5,7 @@ namespace SpaceBattle.Server;
 public static class StateEndpoints
 {
     public static void MapState(this WebApplication app, GameServerRuntime runtime,
-        GameServerOptions options, ConfiguredGameFactory factory)
+        GameServerOptions options, ConfiguredGameFactory factory, GameModeRegistry? modes = null)
     {
         var serverId = options.ServerId;
         app.MapGet("/workers", () =>
@@ -55,7 +55,17 @@ public static class StateEndpoints
                     game.Accepting,
                     game.Pending,
                     generation = options.Games.Single(item => item.Id == id).Generation,
-                    ships = factory.ReadShips(id)
+                    ships = factory.ReadShips(id),
+                    rules = factory.ReadRules(id),
+                    rulesDsl = GameRulesDsl.Format(factory.ReadRules(id)),
+                    defaultRules = factory.ReadDefaultRules(),
+                    defaultRulesDsl = GameRulesDsl.Format(factory.ReadDefaultRules()),
+                    commands = factory.ReadAllowedCommands(id),
+                    allCommands = factory.ReadDefinedCommands(id),
+                    mode = modes?.ReadMode(id) ?? new GameModeViewDto("realtime", "manual", false),
+                    collision = factory.ReadCollision(id),
+                    lastShot = factory.ReadLastShot(id),
+                    outcome = factory.ReadOutcome(id)
                 });
             }
         });

@@ -18,6 +18,28 @@ public sealed class ShipServerIntegrationTests
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
 
     [Fact]
+    public void FollowHeading_MoveAfterThreeTurnsTravelsNorthWest()
+    {
+        var scopes = new GameScopeFactory(() => { });
+        var factory = new ConfiguredGameFactory(scopes, _ => { }) { FollowHeading = true };
+        var session = factory.Create(new GameOptions
+        {
+            Id = "game",
+            Objects = [new() { Id = "ship", Position = [0, 0], Velocity = [3, 0],
+                Direction = [0, 360], AngleVelocity = [45, 360], FuelLevel = 10, FuelConsumption = 1 }]
+        });
+        scopes.Execute(session.Scope, new ActionCommand(() =>
+        {
+            var state = Ioc.Resolve<IDictionary<string, object>>("Game.Object", "ship");
+            for (var i = 0; i < 3; i++)
+                Ioc.Resolve<ICommand>("Commands.RotateCommand", state).Execute();
+            Assert.Equal(new NVector(-2, 2), state["Velocity"]);
+            Ioc.Resolve<ICommand>("Ship.Move", state).Execute();
+            Assert.Equal(new NVector(-2, 2), ((Ship)state["Ship"]).Position);
+        }));
+    }
+
+    [Fact]
     public async Task HttpMoveAndRotate_UseShipAggregate_BurnFuelOnce_AndRollbackOnInsufficientFuel()
     {
         var logs = Channel.CreateUnbounded<string>();

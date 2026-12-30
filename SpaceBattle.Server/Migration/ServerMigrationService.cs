@@ -14,6 +14,7 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
     private readonly HttpMigrationTransport _transport;
     private readonly RemoteMigrationCoordinator _coordinator;
     private readonly int _timeout;
+    private readonly GameModeRegistry? _modes;
     private readonly Dictionary<string, string> _moved = new();
     private readonly Dictionary<string, string> _exporting = new();
     private readonly Dictionary<string, (byte[] Fingerprint, RemoteMigrationAck Ack)> _decisions = new();
@@ -23,7 +24,7 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
 
     public ServerMigrationService(MigrationOptions settings, GameServerOptions options, GameServerRuntime runtime,
         ConfiguredGameFactory games, ConfiguredRequestValidator validator, CommandSubmissionService submissions,
-        HttpMigrationTransport transport)
+        HttpMigrationTransport transport, GameModeRegistry? modes = null)
     {
         _options = options;
         _runtime = runtime;
@@ -31,6 +32,7 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
         _validator = validator;
         _submissions = submissions;
         _transport = transport;
+        _modes = modes;
         _coordinator = new(this, transport);
         _timeout = settings.TimeoutMilliseconds;
         _forwarding = new(options.LateCommandCapacity, options.LateCommandCapacity);
@@ -39,6 +41,7 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
     public void StopAccepting()
     {
         lock (Gate) _stopping = true;
+        _modes?.StopAll();
     }
 
     public void EnsureSnapshotSafe()
@@ -76,6 +79,7 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
         var paused = false;
         try
         {
+            _modes?.StopGame(gameId);
             await _runtime.PauseForExportAsync(gameId, operationId, token);
             paused = true;
             var state = _games.CaptureDrained(gameId);
@@ -179,12 +183,13 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
         validator.BeginGame(package.GameId, package.Generation, _options.ServerId);
         foreach (var item in package.State.Objects)
             validator.AddObject(item ?? throw new ArgumentException("Missing ship."));
+        validator.ConfigureGamePolicy(package.State.Rules, package.State.Commands);
         validator.EndGame();
         validator.EndServer();
         if (!validator.IsValid) throw new ArgumentException(string.Join(" ", validator.Errors));
         var game = ServerRecoveryBootstrap.FromState(package.GameId, package.Generation, package.State);
         new GameServerOptions { Games = [game] }.Validate();
-        var session = _games.Create(game) with { Publish = _games.Publish };
+        var session = _games.Create(game, package.State.Rules, package.State.Commands) with { Publish = _games.Publish };
         try { _runtime.ImportGame(session); }
         catch
         {

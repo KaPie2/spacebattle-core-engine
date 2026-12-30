@@ -16,6 +16,28 @@ public sealed class RemoteTransferProcessTests
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
 
     [Fact]
+    public async Task LocalMonitor_RequiresSameOrigin_AndMovesGameToSelectedPeer()
+    {
+        await using var target = await Node.Start("B", new() { ["A"] = "http://127.0.0.1:1" }, false);
+        await using var source = await Node.Start("A", new() { ["B"] = target.Url }, true, localMonitor: true);
+        var request = new TransferRequest("game-1", "B");
+        using var disabled = await target.Client.PostAsJsonAsync("/monitor/transfer", request);
+        Assert.Equal(HttpStatusCode.NotFound, disabled.StatusCode);
+        source.Client.DefaultRequestHeaders.Add("Origin", target.Url);
+        using var denied = await source.Client.PostAsJsonAsync("/monitor/transfer", request);
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        source.Client.DefaultRequestHeaders.Remove("Origin");
+        source.Client.DefaultRequestHeaders.Add("Origin", source.Url);
+        using var moved = await source.Client.PostAsJsonAsync("/monitor/transfer", request);
+        Assert.Equal(MigrationStatus.Completed, (await moved.Content.ReadFromJsonAsync<MigrationResult>())!.Status);
+        using var removed = await source.Client.GetAsync("/games/game-1/state");
+        Assert.Equal(HttpStatusCode.NotFound, removed.StatusCode);
+        using var command = await target.Client.PostAsJsonAsync("/commands", Move("game-1", "after-monitor"));
+        Assert.Equal(HttpStatusCode.Accepted, command.StatusCode);
+        await target.WaitFor("commandId=after-monitor, position=[1,2]");
+    }
+
+    [Fact]
     public async Task TwoProcesses_TransferState_ForwardLateCommands_RejectDuplicatesAndLateActivation()
     {
         // Lose the return ACK for game-1 after the receiving process commits.
@@ -158,7 +180,7 @@ public sealed class RemoteTransferProcessTests
         public HttpClient Client { get; } = new() { Timeout = Timeout };
         public string Url { get; private set; } = "";
         public int ProcessId => _process.Id;
-        private Node(string serverId, Dictionary<string, string> peers, bool source)
+        private Node(string serverId, Dictionary<string, string> peers, bool source, bool localMonitor)
         {
             _directory = Path.Combine(Path.GetTempPath(), "spacebattle-peer-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(_directory);
@@ -170,7 +192,7 @@ public sealed class RemoteTransferProcessTests
             {
                 Urls = "http://127.0.0.1:0",
                 GameServer = new GameServerOptions { ServerId = serverId, WorkerCount = 2, Games = games },
-                Migration = new MigrationOptions { SharedKey = Key, Peers = peers, TimeoutMilliseconds = 5000 }
+                Migration = new MigrationOptions { SharedKey = Key, Peers = peers, TimeoutMilliseconds = 5000, LocalMonitor = localMonitor }
             }));
             var start = new ProcessStartInfo("dotnet")
             {
@@ -194,9 +216,9 @@ public sealed class RemoteTransferProcessTests
             int index = line.IndexOf(prefix, StringComparison.Ordinal);
             if (index >= 0) _ready.TrySetResult(line[(index + prefix.Length)..].Trim());
         }
-        public static async Task<Node> Start(string id, Dictionary<string, string> peers, bool source)
+        public static async Task<Node> Start(string id, Dictionary<string, string> peers, bool source, bool localMonitor = false)
         {
-            var node = new Node(id, peers, source);
+            var node = new Node(id, peers, source, localMonitor);
             try
             {
                 node._process.Start();

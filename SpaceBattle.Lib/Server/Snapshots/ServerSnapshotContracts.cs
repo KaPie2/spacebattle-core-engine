@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace SpaceBattle.Lib.Server;
 
 /// <summary>Поэтапный строитель состояния сервера из снимка (результат не включается в интерфейс).</summary>
@@ -11,6 +13,14 @@ public interface IServerSnapshotBuilder
     void EndServer();
 }
 
+/// <summary>Дополнительное расширение строителя для передачи правил мира и JSON-определений команд игры.</summary>
+public interface IServerGamePolicyBuilder : IServerSnapshotBuilder
+{
+    void ConfigureGamePolicy(
+        GameRulesSnapshotDto? rules,
+        IReadOnlyDictionary<string, CommandDefinitionDto>? commands);
+}
+
 public sealed record GameObjectSnapshotDto(
     string Id,
     int[] Position,
@@ -19,7 +29,9 @@ public sealed record GameObjectSnapshotDto(
     int AngularVelocity = 0,
     int FuelLevel = 0,
     int FuelConsumption = 0,
-    int AngleDenominator = 360)
+    int AngleDenominator = 360,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Health = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MaxHealth = null)
 {
     public IDictionary<string, object> ToProperties() => new Dictionary<string, object>
     {
@@ -28,7 +40,9 @@ public sealed record GameObjectSnapshotDto(
         ["Angle"] = new Angle([Direction, AngleDenominator]),
         ["AngleVelocity"] = new Angle([AngularVelocity, AngleDenominator]),
         ["FuelLevel"] = FuelLevel,
-        ["FuelConsumption"] = FuelConsumption
+        ["FuelConsumption"] = FuelConsumption,
+        ["Health"] = Health ?? MaxHealth ?? Ship.DefaultHealth,
+        ["MaxHealth"] = MaxHealth ?? Ship.DefaultHealth
     };
 
     public static GameObjectSnapshotDto Capture(string id, IDictionary<string, object> values)
@@ -38,15 +52,22 @@ public sealed record GameObjectSnapshotDto(
         var rotation = (Angle)values["AngleVelocity"];
         if (direction.Denominator <= 0 || direction.Denominator != rotation.Denominator)
             throw new InvalidOperationException("Direction and angular velocity require the same positive denominator.");
+        var health = values.TryGetValue("Health", out var rawHealth) ? (int)rawHealth : Ship.DefaultHealth;
+        var maxHealth = values.TryGetValue("MaxHealth", out var rawMax) ? (int)rawMax : Ship.DefaultHealth;
+        var hasCustomHealth = health != Ship.DefaultHealth || maxHealth != Ship.DefaultHealth;
         return new(id, Copy((NVector)values["Position"]), Copy((NVector)values["Velocity"]),
             direction.Degrees, rotation.Degrees,
-            (int)values["FuelLevel"], (int)values["FuelConsumption"], direction.Denominator);
+            (int)values["FuelLevel"], (int)values["FuelConsumption"], direction.Denominator,
+            hasCustomHealth ? health : null,
+            hasCustomHealth ? maxHealth : null);
     }
 }
 
 public sealed record GameStateSnapshotDto(
     IReadOnlyList<GameObjectSnapshotDto> Objects,
-    IReadOnlyList<CommandRequestDto>? PendingCommands = null);
+    IReadOnlyList<CommandRequestDto>? PendingCommands = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GameRulesSnapshotDto? Rules = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyDictionary<string, CommandDefinitionDto>? Commands = null);
 
 public sealed record RestoredGame(
     string GameId,
@@ -54,7 +75,9 @@ public sealed record RestoredGame(
     string WorkerId,
     object Scope,
     IReadOnlyDictionary<string, IDictionary<string, object>> Objects,
-    ScheduledGame ScheduledGame);
+    ScheduledGame ScheduledGame,
+    GameRulesSnapshotDto? Rules = null,
+    IReadOnlyDictionary<string, CommandDefinitionDto>? Commands = null);
 
 public sealed record RestoredServerState(
     int FormatVersion,

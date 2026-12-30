@@ -8,13 +8,19 @@ var builder = WebApplication.CreateBuilder(args);
 var options = builder.Configuration.GetSection("GameServer").Get<GameServerOptions>()
     ?? throw new InvalidOperationException("GameServer configuration is required.");
 
+using var demoCertificate = LaptopDemo.Configure(builder, options);
 var scopes = new GameScopeFactory(() =>
 {
     new RegisterIoCDependencyExceptionHandler().Execute();
     Ioc.Resolve<App.ICommand>("IoC.Register", "Logger.Log",
         (Func<object[], object>)(_ => (Action<string>)Console.WriteLine)).Execute();
 });
-var games = new ConfiguredGameFactory(scopes, Console.WriteLine);
+var games = new ConfiguredGameFactory(scopes, Console.WriteLine)
+{
+    FollowHeading = options.FollowHeading,
+    DefaultRules = options.LoadConfiguredRules(),
+    DefaultCommands = options.LoadConfiguredCommands()
+};
 Func<ICommand, Exception, ICommand> handler =
     (command, error) => Ioc.Resolve<ICommand>("Exception.Handler", command, error);
 var settings = builder.Configuration.GetSection("Migration").Get<MigrationOptions>();
@@ -29,12 +35,31 @@ var tracking = new CommandResultTracking(results, handler, error => Console.Erro
 var validator = new ConfiguredRequestValidator(options.Games);
 var submissions = new CommandSubmissionService(validator,
     games.CreateCommandFactory(), runtime, tracking);
+var modes = new GameModeRegistry(options, games, submissions);
+games.OnGameFinished = (gameId, _) => modes.FinishGame(gameId);
 using var transport = settings is null ? null : new HttpMigrationTransport(settings, options.ServerId);
 var migration = settings is null ? null : new ServerMigrationService(settings, options, runtime, games, validator,
-    submissions, transport!);
+    submissions, transport!, modes);
 await using var app = ServerApplication.Build(builder, runtime, submissions, results,
-    TimeSpan.FromMilliseconds(options.ResultSendTimeoutMilliseconds), () => recovery.SaveAfterStopAsync(runtime), migration);
+    TimeSpan.FromMilliseconds(options.ResultSendTimeoutMilliseconds), () =>
+    {
+        modes.StopAll();
+        return recovery.SaveAfterStopAsync(runtime);
+    }, migration);
+if (demoCertificate is not null)
+{
+    app.Use(async (context, next) =>
+    {
+        if (context.Connection.LocalPort == 5443 && !context.Request.Path.StartsWithSegments("/internal/transfers"))
+        {
+            context.Response.StatusCode = 404;
+            return;
+        }
+        await next();
+    });
+}
 if (migration is not null) MigrationEndpoints.Map(app, settings!, migration);
-app.MapState(runtime, options, games);
+app.MapModes(runtime, modes);
+app.MapState(runtime, options, games, modes);
 app.UseStaticFiles();
 await app.RunAsync();
