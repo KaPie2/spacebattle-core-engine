@@ -445,8 +445,8 @@ time {
 }
 
 dialog#mode-dialog {
-  inline-size: min(40rem, calc(100dvw - 2rem));
-  max-block-size: 90dvb;
+  inline-size: min(46rem, calc(100dvw - 2rem));
+  max-block-size: 92dvb;
   overflow-y: auto;
   padding: 1.5rem;
   border: 1px solid var(--control-border);
@@ -494,10 +494,87 @@ dialog#mode-dialog::backdrop {
 
 .rules-checks,
 .rules-numbers,
-.allowed-cmds-grid {
+.allowed-cmds-grid,
+.dsl-presets {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.625rem 1rem;
+  gap: 0.5rem 0.875rem;
+  align-items: center;
+}
+
+.dsl-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding-block-start: 0.625rem;
+  border-block-start: 1px solid var(--border);
+}
+
+.dsl-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  flex-wrap: wrap;
+}
+
+.dsl-title {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.dsl-editor {
+  inline-size: 100%;
+  min-block-size: 9.25rem;
+  padding: 0.625rem 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--control-border);
+  background: var(--bg);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  resize: vertical;
+  tab-size: 2;
+}
+
+.dsl-editor:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.dsl-editor[aria-invalid="true"] {
+  border-color: var(--bad);
+}
+
+.dsl-hint {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.dsl-hint code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--text);
+}
+
+.dsl-status {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.4375rem;
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  border: 1px solid rgba(92, 224, 184, 0.35);
+  background: rgba(92, 224, 184, 0.08);
+  color: var(--good);
+}
+
+.dsl-status[data-valid="false"] {
+  border-color: rgba(255, 138, 122, 0.5);
+  background: rgba(255, 138, 122, 0.12);
+  color: var(--bad);
 }
 
 .check-option {
@@ -696,13 +773,33 @@ dialog#mode-dialog::backdrop {
         <label class="check-option"><input id="rule-has-bounds" type="checkbox" checked> Границы поля</label>
       </div>
       <div class="rules-numbers">
-        <label class="field-label" for="rule-min-x">Min X <input id="rule-min-x" type="number" value="-40"></label>
-        <label class="field-label" for="rule-max-x">Max X <input id="rule-max-x" type="number" value="40"></label>
-        <label class="field-label" for="rule-min-y">Min Y <input id="rule-min-y" type="number" value="-25"></label>
-        <label class="field-label" for="rule-max-y">Max Y <input id="rule-max-y" type="number" value="25"></label>
-        <label class="field-label" for="rule-max-step">Макс. шаг <input id="rule-max-step" type="number" min="1" max="100" value="15"></label>
+        <label class="field-label" for="rule-min-x">Min X <input id="rule-min-x" type="number" min="-200" max="200" value="-40"></label>
+        <label class="field-label" for="rule-max-x">Max X <input id="rule-max-x" type="number" min="-200" max="200" value="40"></label>
+        <label class="field-label" for="rule-min-y">Min Y <input id="rule-min-y" type="number" min="-200" max="200" value="-25"></label>
+        <label class="field-label" for="rule-max-y">Max Y <input id="rule-max-y" type="number" min="-200" max="200" value="25"></label>
+        <label class="field-label" for="rule-max-step">Макс. шаг <input id="rule-max-step" type="number" min="1" max="50" value="15"></label>
+        <label class="field-label" for="rule-collision-damage">Урон тарана <input id="rule-collision-damage" type="number" min="0" max="100" value="0" title="0 — только предупреждение, 1..100 — урон обоим кораблям"></label>
       </div>
       <div id="rule-allowed-commands" class="allowed-cmds-grid"></div>
+
+      <div class="dsl-box">
+        <div class="dsl-header">
+          <label class="dsl-title" for="rule-dsl-input">DSL-правила (можно писать и менять вручную)</label>
+          <div class="dsl-presets">
+            <button type="button" class="secondary compact" data-dsl-preset="standard">Стандарт</button>
+            <button type="button" class="secondary compact" data-dsl-preset="arcade">Без топлива</button>
+            <button type="button" class="secondary compact" data-dsl-preset="hardcore">Таран 25</button>
+            <button id="dsl-format-btn" type="button" class="secondary compact">Формат</button>
+          </div>
+        </div>
+        <textarea id="rule-dsl-input" class="dsl-editor" rows="7" spellcheck="false" autocomplete="off" aria-describedby="dsl-hint dsl-status"></textarea>
+        <p id="dsl-hint" class="dsl-hint">
+          Примеры строк: <code>rule burn_fuel = on</code> · <code>rule follow_heading = on</code> · <code>rule check_collisions = on</code> ·
+          <code>rule field_bounds = [-40..40, -25..25]</code> · <code>rule max_step = 15</code> ·
+          <code>allow [Move, Fire]</code> · <code>when collision -> damage 25</code> (или <code>off</code> / <code>warn</code>)
+        </p>
+        <div id="dsl-status" class="dsl-status" role="status" aria-live="polite" data-valid="true">DSL проверен — можно начинать игру</div>
+      </div>
     </fieldset>
 
     <fieldset class="fieldset-reset">

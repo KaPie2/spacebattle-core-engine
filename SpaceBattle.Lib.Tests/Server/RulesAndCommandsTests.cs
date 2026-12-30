@@ -500,6 +500,188 @@ public sealed class RulesAndCommandsTests
     }
 
     [Fact]
+    public void GameRulesDsl_ParsesValidPrograms_AndRejectsNonsenseAndConflicts()
+    {
+        var defined = GameRulePolicyCatalog.DefaultCommands();
+        var valid = GameRulesDsl.ParseAndValidate("""
+            # Настроенные правила
+            rule burn_fuel = off
+            rule follow_heading = on
+            rule check_collisions = on
+            rule field_bounds = [-30..30, -20..20]
+            rule max_step = 12
+            allow [Move, Rotate]
+            when collision -> damage 25
+            """, defined);
+
+        Assert.True(valid.Valid);
+        Assert.Empty(valid.Errors);
+        Assert.NotNull(valid.Rules);
+        Assert.False(valid.Rules!.BurnFuel);
+        Assert.True(valid.Rules.FollowHeading);
+        Assert.True(valid.Rules.CheckCollisions);
+        Assert.Equal(new GameBoundsDto(-30, 30, -20, 20), valid.Rules.FieldBounds);
+        Assert.Equal(12, valid.Rules.MaxStep);
+        Assert.Equal(new[] { "Move", "Rotate" }, valid.Rules.AllowedCommands);
+        Assert.Equal(25, valid.Rules.CollisionDamage);
+        Assert.NotNull(valid.CanonicalDsl);
+
+        // Round-trip formatting stays valid
+        var reparsed = GameRulesDsl.ParseAndValidate(valid.CanonicalDsl, defined);
+        Assert.True(reparsed.Valid);
+        Assert.Equal(valid.Rules.CollisionDamage, reparsed.Rules!.CollisionDamage);
+
+        // Nonsense & security/domain violations are rejected with line diagnostics
+        var invalidCases = new[]
+        {
+            "",
+            "привет мир",
+            "<script>alert(1)</script>",
+            "rule godmode = on",
+            "rule burn_fuel = maybe",
+            "rule max_step = 999",
+            "rule field_bounds = [20..10, 0..15]",
+            "rule field_bounds = [-2..2, -2..2]",
+            "allow [Move, KillAll]",
+            "allow []",
+            "rule burn_fuel = on\nrule burn_fuel = off",
+            "rule check_collisions = off\nwhen collision -> damage 20"
+        };
+
+        foreach (var bad in invalidCases)
+        {
+            var result = GameRulesDsl.ParseAndValidate(bad, defined);
+            Assert.False(result.Valid);
+            Assert.NotEmpty(result.Errors);
+            Assert.Null(result.Rules);
+        }
+    }
+
+    [Fact]
+    public async Task DslValidationAndStartEndpoints_RejectNonsense_AndApplyCollisionDamage()
+    {
+        var logs = Channel.CreateUnbounded<string>();
+        var log = new Action<string>(entry => logs.Writer.TryWrite(entry));
+
+        var defaultRules = new GameRulesSnapshotDto(
+            BurnFuel: true,
+            FollowHeading: true,
+            FieldBounds: new GameBoundsDto(-30, 30, -20, 20),
+            MaxStep: 12,
+            AllowedCommands: ["Move", "Rotate"],
+            CheckCollisions: true);
+        var commands = GameRulePolicyCatalog.DefaultCommands();
+
+        var options = new GameServerOptions
+        {
+            ServerId = "srv-dsl",
+            WorkerCount = 1,
+            ExecutorsPerWorker = 1,
+            QueueCapacity = 32,
+            QuantumMilliseconds = 10,
+            Games =
+            [
+                new()
+                {
+                    Id = "duel",
+                    Generation = 0,
+                    Objects =
+                    [
+                        new() { Id = "ship-1", Position = [0, 0], Velocity = [3, 0], Direction = [0, 360], AngleVelocity = [45, 360], FuelLevel = 100, FuelConsumption = 1, Health = 100, MaxHealth = 100 },
+                        new() { Id = "ship-2", Position = [6, 0], Velocity = [-3, 0], Direction = [180, 360], AngleVelocity = [45, 360], FuelLevel = 100, FuelConsumption = 1, Health = 50, MaxHealth = 100 }
+                    ]
+                }
+            ]
+        };
+
+        var scopes = new GameScopeFactory(() =>
+        {
+            new RegisterIoCDependencyExceptionHandler().Execute();
+            Ioc.Resolve<App.ICommand>("IoC.Register", "Logger.Log", (Func<object[], object>)(_ => log)).Execute();
+        });
+        var factory = new ConfiguredGameFactory(scopes, log)
+        {
+            DefaultRules = defaultRules,
+            DefaultCommands = commands
+        };
+        var sessions = options.Games.Select(item => factory.Create(item) with { Publish = factory.Publish }).ToArray();
+        Func<ICommand, Exception, ICommand> handler =
+            (command, error) => Ioc.Resolve<ICommand>("Exception.Handler", command, error);
+
+        await using var runtime = new GameServerRuntime(
+            options.WorkerCount, options.QueueCapacity,
+            TimeSpan.FromMilliseconds(options.QuantumMilliseconds), sessions, scopes, handler, options.ExecutorsPerWorker);
+        var submissions = new CommandSubmissionService(
+            new ConfiguredRequestValidator(options.Games), factory.CreateCommandFactory(), runtime);
+        var modes = new GameModeRegistry(options, factory, submissions);
+        factory.OnGameFinished = (gameId, _) => modes.FinishGame(gameId);
+
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        await using var app = ServerApplication.Build(builder, runtime, submissions);
+        app.MapModes(runtime, modes);
+        app.MapState(runtime, options, factory, modes);
+        await app.StartAsync();
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()), Timeout = Timeout };
+
+        // Validate rejects invalid DSL cleanly
+        using var badValidate = await client.PostAsJsonAsync("/games/duel/rules/validate", new { dsl = "rule hack = true\nallow [DestroyAll]" });
+        Assert.Equal(HttpStatusCode.OK, badValidate.StatusCode);
+        var badBody = await badValidate.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.False(badBody.GetProperty("valid").GetBoolean());
+        Assert.True(badBody.GetProperty("errors").GetArrayLength() >= 2);
+
+        // Start rejects invalid DSL with HTTP 400
+        using var badStart = await client.PostAsJsonAsync("/games/duel/start", new
+        {
+            mode = "realtime",
+            opponent = "manual",
+            rulesDsl = "while(true){}"
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, badStart.StatusCode);
+
+        // Start with valid DSL enabling collision damage 50; Move causes collision at [3,0] and destroys ship-2 (50 -> 0 HP)
+        var dsl = """
+            rule burn_fuel = on
+            rule follow_heading = on
+            rule check_collisions = on
+            rule field_bounds = [-30..30, -20..20]
+            rule max_step = 12
+            allow [Move, Rotate]
+            when collision -> damage 50
+            """;
+        using var okStart = await client.PostAsJsonAsync("/games/duel/start", new
+        {
+            mode = "realtime",
+            opponent = "manual",
+            rulesDsl = dsl
+        });
+        Assert.Equal(HttpStatusCode.OK, okStart.StatusCode);
+
+        using var moveCmd = await client.PostAsJsonAsync("/commands", new
+        {
+            gameId = "duel",
+            command = "Move",
+            generation = 0,
+            arguments = new { objectId = "ship-1" }
+        });
+        Assert.Equal(HttpStatusCode.Accepted, moveCmd.StatusCode);
+        await WaitForLogAsync(logs, "Collision damage applied");
+
+        var afterCollision = await WaitForStateAsync(client, "/games/duel/state", state =>
+            state.GetProperty("outcome").ValueKind != JsonValueKind.Null);
+        Assert.Equal("finished", afterCollision.GetProperty("mode").GetProperty("name").GetString());
+        Assert.Equal("won", afterCollision.GetProperty("outcome").GetProperty("status").GetString());
+        Assert.Equal(50, afterCollision.GetProperty("ships").EnumerateArray().Single(s => s.GetProperty("id").GetString() == "ship-1").GetProperty("health").GetInt32());
+        Assert.Equal(0, afterCollision.GetProperty("ships").EnumerateArray().Single(s => s.GetProperty("id").GetString() == "ship-2").GetProperty("health").GetInt32());
+
+        modes.StopAll();
+        await app.StopAsync().WaitAsync(Timeout);
+        await runtime.StopAsync().WaitAsync(Timeout);
+    }
+
+    [Fact]
     public async Task StartWithCustomRules_FireToWin_AndExit_EnforceHealthAndGameOutcome()
     {
         var logs = Channel.CreateUnbounded<string>();

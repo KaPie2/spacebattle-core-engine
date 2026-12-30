@@ -21,7 +21,13 @@ const ruleMaxX = $("#rule-max-x");
 const ruleMinY = $("#rule-min-y");
 const ruleMaxY = $("#rule-max-y");
 const ruleMaxStep = $("#rule-max-step");
+const ruleCollisionDamage = $("#rule-collision-damage");
 const ruleAllowedCommandsEl = $("#rule-allowed-commands");
+const ruleDslInput = $("#rule-dsl-input");
+const dslStatusEl = $("#dsl-status");
+const dslFormatBtn = $("#dsl-format-btn");
+const modeStartBtn = $("#mode-start-btn");
+const dslPresetButtons = document.querySelectorAll("[data-dsl-preset]");
 const modeLabelEl = $("#mode-label");
 const commandActionsEl = $("#command-actions");
 const commandParamsEl = $("#command-params");
@@ -51,6 +57,10 @@ let httpOk = false;
 let initialDialogShown = false;
 let renderedCommandsSignature = "";
 let renderedRuleCommandsSignature = "";
+let dslValidationTimer = null;
+let dslValidationSeq = 0;
+let dslIsValid = true;
+let dslPending = false;
 const pending = new Map();
 const rowsById = new Map();
 const trails = new Map();
@@ -587,6 +597,31 @@ function buildDynamicCommandControls(commands) {
     }
 }
 
+function formatDslFromRules(rules) {
+    if (!rules) return "";
+    const lines = [
+        `rule burn_fuel = ${(rules.burnFuel ?? true) ? "on" : "off"}`,
+        `rule follow_heading = ${rules.followHeading ? "on" : "off"}`,
+        `rule check_collisions = ${rules.checkCollisions ? "on" : "off"}`,
+        rules.fieldBounds
+            ? `rule field_bounds = [${rules.fieldBounds.minX}..${rules.fieldBounds.maxX}, ${rules.fieldBounds.minY}..${rules.fieldBounds.maxY}]`
+            : "rule field_bounds = off",
+        rules.maxStep != null ? `rule max_step = ${rules.maxStep}` : "rule max_step = off",
+        `allow [${rules.allowedCommands?.length ? rules.allowedCommands.join(", ") : "*"}]`,
+        `when collision -> ${rules.collisionDamage > 0 ? `damage ${rules.collisionDamage}` : "warn"}`
+    ];
+    return lines.join("\n");
+}
+
+function setDslValidationState(valid, message, pendingCheck = false) {
+    dslIsValid = valid;
+    dslPending = pendingCheck;
+    ruleDslInput.setAttribute("aria-invalid", valid ? "false" : "true");
+    dslStatusEl.dataset.valid = valid ? "true" : "false";
+    dslStatusEl.textContent = message;
+    modeStartBtn.disabled = !valid || pendingCheck;
+}
+
 function buildRuleCommandCheckboxes(allCommands) {
     const names = Object.keys(allCommands ?? state?.commands ?? {});
     const signature = JSON.stringify(names);
@@ -602,6 +637,7 @@ function buildRuleCommandCheckboxes(allCommands) {
         input.name = "allowedCommand";
         input.value = name;
         input.checked = true;
+        input.onchange = syncControlsToDsl;
         label.append(input, commandLabel(name));
         ruleAllowedCommandsEl.append(label);
     }
@@ -622,6 +658,8 @@ function populateDialogFromRules(rules) {
     }
     syncBoundsInputs();
     ruleMaxStep.value = rules.maxStep != null ? String(rules.maxStep) : "15";
+    ruleCollisionDamage.value = rules.collisionDamage != null ? String(rules.collisionDamage) : "0";
+    syncCollisionDamageInput();
 
     const allowedSet = rules.allowedCommands?.length && !rules.allowedCommands.includes("*")
         ? new Set(rules.allowedCommands)
@@ -639,6 +677,12 @@ function syncBoundsInputs() {
     ruleMaxY.disabled = !enabled;
 }
 
+function syncCollisionDamageInput() {
+    const enabled = ruleCheckCollisions.checked;
+    ruleCollisionDamage.disabled = !enabled;
+    if (!enabled) ruleCollisionDamage.value = "0";
+}
+
 function readRulesFromDialog() {
     const allowedCommands = [...ruleAllowedCommandsEl.querySelectorAll('input[name="allowedCommand"]:checked')]
         .map(el => el.value);
@@ -647,17 +691,74 @@ function readRulesFromDialog() {
     const minY = Number.parseInt(ruleMinY.value, 10) || -25;
     const maxY = Number.parseInt(ruleMaxY.value, 10) || 25;
     const maxStepParsed = Number.parseInt(ruleMaxStep.value, 10);
+    const collisionDmgParsed = Number.parseInt(ruleCollisionDamage.value, 10);
 
     return {
         burnFuel: ruleBurnFuel.checked,
         followHeading: ruleFollowHeading.checked,
         checkCollisions: ruleCheckCollisions.checked,
         fieldBounds: ruleHasBounds.checked
-            ? { minX: Math.min(minX, maxX), maxX: Math.max(minX, maxX), minY: Math.min(minY, maxY), maxY: Math.max(minY, maxY) }
+            ? { minX, maxX, minY, maxY }
             : null,
         maxStep: Number.isFinite(maxStepParsed) && maxStepParsed > 0 ? maxStepParsed : null,
-        allowedCommands: allowedCommands.length > 0 ? allowedCommands : ["Move"]
+        allowedCommands,
+        collisionDamage: ruleCheckCollisions.checked && Number.isFinite(collisionDmgParsed) && collisionDmgParsed > 0
+            ? collisionDmgParsed
+            : null
     };
+}
+
+async function validateDslOnServer(dslText, { applyCanonical = false } = {}) {
+    if (!state) return;
+    if (!dslText || !dslText.trim()) {
+        setDslValidationState(false, "Строка 1: DSL пуст. Задайте правила игры.");
+        return;
+    }
+
+    const seq = ++dslValidationSeq;
+    setDslValidationState(false, "Проверка DSL на сервере...", true);
+    try {
+        const response = await fetch(`/games/${encodeURIComponent(state.gameId)}/rules/validate`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ dsl: dslText })
+        });
+        if (seq !== dslValidationSeq) return;
+        if (!response.ok) {
+            const msg = response.status === 404
+                ? "Сервер работает на старой сборке (нет /rules/validate). Перезапусти SpaceBattle.Server."
+                : `Сервер отклонил проверку DSL (HTTP ${response.status}).`;
+            setDslValidationState(false, msg);
+            return;
+        }
+        const result = await response.json();
+        if (seq !== dslValidationSeq) return;
+
+        if (!result.valid) {
+            const summary = (result.errors || [])
+                .map(err => `Строка ${err.line}: ${err.message}`)
+                .join(" | ");
+            setDslValidationState(false, summary || "Некорректный DSL правил.");
+            return;
+        }
+
+        if (result.rules) populateDialogFromRules(result.rules);
+        if (applyCanonical && result.canonicalDsl) ruleDslInput.value = result.canonicalDsl;
+        setDslValidationState(true, "DSL проверен сервером — можно начинать игру");
+    } catch {
+        if (seq === dslValidationSeq) {
+            setDslValidationState(false, "Нет ответа от сервера для проверки DSL.");
+        }
+    }
+}
+
+function syncControlsToDsl() {
+    syncBoundsInputs();
+    syncCollisionDamageInput();
+    const rules = readRulesFromDialog();
+    ruleDslInput.value = formatDslFromRules(rules);
+    clearTimeout(dslValidationTimer);
+    validateDslOnServer(ruleDslInput.value);
 }
 
 function buildCommandArguments(commandName) {
@@ -765,7 +866,9 @@ function render() {
 
 function openSetupDialog() {
     buildRuleCommandCheckboxes(state?.allCommands ?? state?.commands);
-    populateDialogFromRules(state?.rules ?? state?.defaultRules);
+    const initialRules = state?.rules ?? state?.defaultRules;
+    populateDialogFromRules(initialRules);
+    ruleDslInput.value = state?.rulesDsl || formatDslFromRules(initialRules);
     const currentMode = state?.mode?.name === "programmed" ? "programmed" : "realtime";
     const currentOpp = state?.mode?.opponent || "bot";
     const modeInput = modeForm.querySelector(`input[name="mode"][value="${currentMode}"]`);
@@ -773,6 +876,7 @@ function openSetupDialog() {
     if (modeInput) modeInput.checked = true;
     if (oppInput) oppInput.checked = true;
     modeDialog.showModal();
+    validateDslOnServer(ruleDslInput.value);
 }
 
 function handleCommandTrigger(commandName) {
@@ -927,18 +1031,20 @@ async function runProgram() {
     }
 }
 
-async function startGame(mode, opponent, rules) {
-    if (!state) return;
+async function startGame(mode, opponent, rules, rulesDsl = null) {
+    if (!state) return false;
     try {
         const response = await fetch(`/games/${encodeURIComponent(state.gameId)}/start`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ mode, opponent, rules })
+            body: JSON.stringify({ mode, opponent, rules, rulesDsl })
         });
         if (!response.ok) {
             const err = await response.json().catch(() => ({}));
-            upsertLog(`start-err:${Date.now()}`, err.reason || "Не удалось применить правила", "bad");
-            return;
+            const reason = err.reason || "Не удалось применить правила";
+            setDslValidationState(false, reason);
+            upsertLog(`start-err:${Date.now()}`, reason, "bad");
+            return false;
         }
         const nextMode = await response.json();
         for (const key of [...trails.keys()]) {
@@ -947,15 +1053,18 @@ async function startGame(mode, opponent, rules) {
         programmedQueue.length = 0;
         renderedCommandsSignature = "";
         state.mode = nextMode;
-        state.rules = rules;
+        if (rules) state.rules = rules;
+        if (rulesDsl) state.rulesDsl = rulesDsl;
         state.outcome = null;
         state.collision = null;
         const modeTitle = nextMode.name === "programmed" ? "Запланированные ходы" : "Реал-тайм";
         const rivalTitle = nextMode.opponent === "bot" ? "бот" : "второй игрок";
         upsertLog(`start:${Date.now()}`, `Старт: ${modeTitle} (${rivalTitle})`, "good");
         render();
+        return true;
     } catch {
         upsertLog(`start-err:${Date.now()}`, "Сервер не ответил при запуске игры", "bad");
+        return false;
     }
 }
 
@@ -991,18 +1100,68 @@ $("#command-form").onsubmit = event => {
 modeButton.onclick = openSetupDialog;
 playAgainBtn.onclick = openSetupDialog;
 exitButton.onclick = exitGame;
-ruleHasBounds.onchange = syncBoundsInputs;
-resetRulesBtn.onclick = () => populateDialogFromRules(state?.defaultRules);
+for (const control of [ruleBurnFuel, ruleFollowHeading, ruleCheckCollisions, ruleHasBounds,
+    ruleMinX, ruleMaxX, ruleMinY, ruleMaxY, ruleMaxStep, ruleCollisionDamage]) {
+    control.onchange = syncControlsToDsl;
+}
+ruleDslInput.oninput = () => {
+    clearTimeout(dslValidationTimer);
+    if (!ruleDslInput.value.trim()) {
+        setDslValidationState(false, "Строка 1: DSL пуст. Задайте правила игры.");
+        return;
+    }
+    setDslValidationState(false, "Проверка DSL...", true);
+    dslValidationTimer = setTimeout(() => validateDslOnServer(ruleDslInput.value), 180);
+};
+dslFormatBtn.onclick = () => validateDslOnServer(ruleDslInput.value, { applyCanonical: true });
+for (const btn of dslPresetButtons) {
+    btn.onclick = () => {
+        const allCmds = Object.keys(state?.allCommands ?? state?.commands ?? {});
+        const base = state?.defaultRules ?? readRulesFromDialog();
+        const presets = {
+            standard: state?.defaultRulesDsl || formatDslFromRules({ ...base, allowedCommands: allCmds }),
+            arcade: formatDslFromRules({
+                ...base,
+                burnFuel: false,
+                followHeading: true,
+                checkCollisions: false,
+                fieldBounds: null,
+                maxStep: 25,
+                allowedCommands: allCmds,
+                collisionDamage: null
+            }),
+            hardcore: formatDslFromRules({
+                ...base,
+                burnFuel: true,
+                followHeading: true,
+                checkCollisions: true,
+                fieldBounds: { minX: -25, maxX: 25, minY: -15, maxY: 15 },
+                maxStep: 10,
+                allowedCommands: allCmds,
+                collisionDamage: 25
+            })
+        };
+        const chosen = presets[btn.dataset.dslPreset];
+        if (!chosen) return;
+        ruleDslInput.value = chosen;
+        validateDslOnServer(chosen);
+    };
+}
+resetRulesBtn.onclick = () => {
+    populateDialogFromRules(state?.defaultRules);
+    ruleDslInput.value = state?.defaultRulesDsl || formatDslFromRules(state?.defaultRules);
+    validateDslOnServer(ruleDslInput.value);
+};
 modeCancelBtn.onclick = () => modeDialog.close();
 
 modeForm.onsubmit = async event => {
     event.preventDefault();
+    if (!dslIsValid || dslPending) return;
     const formData = new FormData(modeForm);
     const mode = String(formData.get("mode") || "realtime");
     const opponent = String(formData.get("opponent") || "bot");
-    const rules = readRulesFromDialog();
-    modeDialog.close();
-    await startGame(mode, opponent, rules);
+    const started = await startGame(mode, opponent, null, ruleDslInput.value);
+    if (started) modeDialog.close();
 };
 
 runProgramBtn.onclick = runProgram;

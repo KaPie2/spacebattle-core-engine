@@ -22,6 +22,14 @@ public static class GameModeEndpoints
             }
         });
 
+        app.MapPost("/games/{id}/rules/validate", (string id, ValidateRulesDslRequestDto request) =>
+        {
+            if (!runtime.TryGet(id, out _))
+                return Results.NotFound(new { reason = SubmissionReasons.UnknownGame });
+
+            return Results.Ok(modes.ValidateRulesDsl(id, request.Dsl));
+        });
+
         app.MapPost("/games/{id}/start", (string id, StartGameRequestDto request) =>
         {
             if (!runtime.TryGet(id, out _))

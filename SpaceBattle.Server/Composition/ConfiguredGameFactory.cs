@@ -243,6 +243,25 @@ public sealed class ConfiguredGameFactory
                         DateTimeOffset.UtcNow);
                     _collisions[gameId] = collision;
                     _log($"Collision detected: game={gameId}, shipA={collision.ShipA}, shipB={collision.ShipB}, position=[{FormatVector(shipA.Position)}]");
+
+                    if (_gameConfigs[gameId].EffectiveRules.CollisionDamage is { } damage && damage > 0)
+                    {
+                        shipA.Health = Math.Max(0, shipA.Health - damage);
+                        shipB.Health = Math.Max(0, shipB.Health - damage);
+                        if (objects.TryGetValue(collision.ShipA, out var dictA))
+                            dictA["Health"] = shipA.Health;
+                        if (objects.TryGetValue(collision.ShipB, out var dictB))
+                            dictB["Health"] = shipB.Health;
+
+                        Publish(gameId);
+                        _log($"Collision damage applied: game={gameId}, damage={damage}, {collision.ShipA}={shipA.Health}, {collision.ShipB}={shipB.Health}");
+                        if (shipA.Health <= 0 || shipB.Health <= 0)
+                        {
+                            var outcome = BuildCollisionOutcome(shipA, shipB);
+                            _outcomes[gameId] = outcome;
+                            OnGameFinished?.Invoke(gameId, outcome);
+                        }
+                    }
                 }))).Execute();
 
             Ioc.Resolve<App.ICommand>("IoC.Register", "Commands.ShotHandler",
@@ -265,6 +284,7 @@ public sealed class ConfiguredGameFactory
                         DateTimeOffset.UtcNow);
                     if (hitTarget is not null)
                     {
+                        Publish(gameId);
                         _log($"Hit: game={gameId}, shooter={shooter.Id}, target={hitId}, damage={damage}, health={remaining}");
                         if (hitTarget.Health <= 0)
                         {
@@ -409,6 +429,20 @@ public sealed class ConfiguredGameFactory
         loserId == "ship-1"
             ? new("lost", winnerId, loserId, "Ваш корабль уничтожен", DateTimeOffset.UtcNow)
             : new("won", winnerId, loserId, $"Корабль {loserId} уничтожен", DateTimeOffset.UtcNow);
+
+    private static GameOutcomeDto BuildCollisionOutcome(Ship shipA, Ship shipB)
+    {
+        var aId = shipA.Id.ToString() ?? "ship-1";
+        var bId = shipB.Id.ToString() ?? "ship-2";
+        var ship1 = aId == "ship-1" ? shipA : (bId == "ship-1" ? shipB : shipA);
+        var other = ReferenceEquals(ship1, shipA) ? shipB : shipA;
+        if (ship1.Health <= 0)
+            return new("lost", other.Id.ToString(), "ship-1", "Корабль уничтожен при столкновении", DateTimeOffset.UtcNow);
+        return new("won", "ship-1", other.Id.ToString(), $"Корабль {other.Id} уничтожен при столкновении", DateTimeOffset.UtcNow);
+    }
+
+    public DslValidationResultDto ValidateRulesDsl(string gameId, string? dsl) =>
+        GameRulesDsl.ParseAndValidate(dsl, _gameConfigs[gameId].DefinedCommands);
 
     private static IMotionRulePolicy BuildMotionPolicy(GameRulesSnapshotDto rules)
     {
