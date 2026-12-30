@@ -144,3 +144,13 @@ feature/game-executor-pool пересоздана от origin/main fa5dccbc72793
 - После исправления форматирования теста ShipServerIntegrationTests команды dotnet format SpaceBattle.sln --no-restore --verify-no-changes и dotnet build SpaceBattle.sln -c Release --no-restore вернули 0. Предупреждений сборки нет.
 - dotnet test SpaceBattle.sln -c Release --no-build --collect "XPlat Code Coverage" --results-directory artifacts/final-demo/coverage — 320/320 на 3b43dfe, пропущено 0. Покрыто 2730/2793 строк и 1142/1239 ветвей. Отчёт локальный.
 - python -B scripts/check_harness.py и git diff --check прошли. Сетевой перенос между процессами и интерфейс двух серверов не проверялись.
+
+## 25.12.2026 · П4 в feature/server-migration
+
+Рабочее дерево поверх f89e0c7 (PR №62). Проверен встречный и обратный перенос между процессами, потеря ACK с повторной сверкой, продолжение Move и Rotate, пересылка по старому адресу, пауза при недоступном узле и восстановление принятой игры после замены воркера и штатной перезагрузки.
+
+- `dotnet test SpaceBattle.sln -c Release --no-restore --filter "FullyQualifiedName~Remote|FullyQualifiedName~ServerExport" -m:1 -p:UseSharedCompilation=false` — код 0, 25/25.
+- `dotnet format SpaceBattle.sln --verify-no-changes --no-restore` — код 2. Замечания WHITESPACE в неизменённых WorkerBalancingTests.cs (53) и WorkerTransferTests.cs (108–109). С --include для изменённых и новых C# файлов код 0.
+- `dotnet build SpaceBattle.sln -c Release --no-restore -m:1 -p:UseSharedCompilation=false` — код 0, два предупреждения CS9057 о версиях анализаторов и компилятора.
+- `dotnet test SpaceBattle.sln -c Release --no-restore -m:1 --collect "XPlat Code Coverage" --results-directory artifacts/pr62-final` — код 0, 345/345, пропущено 0. Cobertura показывает 3069/3159 строк (97,15%) и 1339/1462 ветвей (91,58%).
+- Не проверено восстановление межсерверных решений после аварийного перезапуска. В текущем протоколе они существуют только в памяти.

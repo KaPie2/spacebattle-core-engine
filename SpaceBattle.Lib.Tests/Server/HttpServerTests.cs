@@ -210,13 +210,15 @@ public sealed partial class HttpServerTests
         private readonly Channel<string> _logs = Channel.CreateUnbounded<string>();
         private readonly IGameScopeFactory _scopes;
         private readonly GameSession[] _sessions;
+        private readonly HttpMigrationTransport? _transport;
+        public ServerMigrationService? Migration { get; }
         public WebApplication App { get; }
         public GameServerRuntime Runtime { get; }
         public ResultChannelRegistry Results { get; }
         public HttpClient Client { get; } = new() { Timeout = Timeout };
 
         private RunningServer(GameServerOptions options, IGameCommandFactory? overrideFactory,
-            Func<ICommand, Exception, ICommand>? overrideHandler, string? workerKey, bool balancing)
+            Func<ICommand, Exception, ICommand>? overrideHandler, string? workerKey, bool balancing, MigrationOptions? migration)
         {
             Action<string> log = message => _logs.Writer.TryWrite(message);
             _scopes = new GameScopeFactory(() =>
@@ -239,18 +241,26 @@ public sealed partial class HttpServerTests
             builder.Configuration["GameServer:Balancing:IntervalMilliseconds"] = "20";
             builder.WebHost.UseUrls("http://127.0.0.1:0");
             builder.Logging.ClearProviders();
-            var submissions = new CommandSubmissionService(new ConfiguredRequestValidator(options.Games),
+            var validator = new ConfiguredRequestValidator(options.Games);
+            var submissions = new CommandSubmissionService(validator,
                 overrideFactory ?? gameFactory.CreateCommandFactory(), Runtime,
                 new CommandResultTracking(Results, handler, error => log(error.ToString())));
+            if (migration is not null)
+            {
+                _transport = new HttpMigrationTransport(migration, options.ServerId);
+                Migration = new ServerMigrationService(migration, options, Runtime, gameFactory, validator, submissions, _transport);
+            }
             App = ServerApplication.Build(builder, Runtime, submissions, Results,
-                TimeSpan.FromMilliseconds(options.ResultSendTimeoutMilliseconds), () => recovery.SaveAfterStopAsync(Runtime));
+                TimeSpan.FromMilliseconds(options.ResultSendTimeoutMilliseconds), () => recovery.SaveAfterStopAsync(Runtime), Migration);
+            if (migration is not null) MigrationEndpoints.Map(App, migration, Migration!);
             App.MapState(Runtime, options, gameFactory);
         }
 
         public static async Task<RunningServer> Start(GameServerOptions options, IGameCommandFactory? factory = null,
-            Func<ICommand, Exception, ICommand>? handler = null, string? workerKey = null, bool balancing = false)
+            Func<ICommand, Exception, ICommand>? handler = null, string? workerKey = null, bool balancing = false,
+            MigrationOptions? migration = null)
         {
-            var server = new RunningServer(options, factory, handler, workerKey, balancing);
+            var server = new RunningServer(options, factory, handler, workerKey, balancing, migration);
             try
             {
                 await server.App.StartAsync();
@@ -274,6 +284,7 @@ public sealed partial class HttpServerTests
         public async ValueTask DisposeAsync()
         {
             Client.Dispose();
+            _transport?.Dispose();
             try { await App.StopAsync().WaitAsync(Timeout); }
             finally
             {

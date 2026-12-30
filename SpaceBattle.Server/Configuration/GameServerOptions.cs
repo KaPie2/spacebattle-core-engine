@@ -4,6 +4,8 @@ namespace SpaceBattle.Server;
 
 public sealed class GameServerOptions
 {
+    internal bool AllowEmptyGames { get; set; }
+    internal object GameGate { get; } = new();
     public string ServerId { get; set; } = "server-1";
     public string? RestoreSnapshotPath { get; set; }
     public string? SaveSnapshotPath { get; set; }
@@ -26,7 +28,7 @@ public sealed class GameServerOptions
             throw new ArgumentException("WorkerCount, ExecutorsPerWorker, QueueCapacity and QuantumMilliseconds must be positive.");
         if (MaxResultConnections <= 0 || ResultCapacity <= 0 || ResultSendTimeoutMilliseconds <= 0)
             throw new ArgumentException("Result connection, capacity and timeout limits must be positive.");
-        if (Games is null || Games.Count == 0 || Games.Any(game => game is null ||
+        if (Games is null || (!AllowEmptyGames && Games.Count == 0) || Games.Any(game => game is null ||
             string.IsNullOrWhiteSpace(game.Id) || game.Generation < 0) ||
             Games.Select(game => game.Id).Distinct(StringComparer.Ordinal).Count() != Games.Count)
             throw new ArgumentException("Configure games with unique IDs and non-negative generations.");

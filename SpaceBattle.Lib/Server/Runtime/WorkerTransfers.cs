@@ -20,6 +20,7 @@ public sealed partial class GameServerRuntime
 {
     public const int DefaultLateCommandCapacity = 32;
     private readonly int _lateCommandCapacity;
+    private readonly int _controlCapacity;
     private readonly Dictionary<string, GameProxy> _routes = new(StringComparer.Ordinal);
     private Dictionary<string, string>? _stoppedRoutes;
 
@@ -41,7 +42,7 @@ public sealed partial class GameServerRuntime
             var assignments = _routes.Values.ToLookup(route => route.Owner);
             return _workers.Select(worker => new WorkerStatus(worker.Id, worker.Pending, worker.Capacity,
                 worker.ExecutorCount, worker.BusyExecutors, assignments[worker]
-                    .Select(route => new GameAssignment(route.Id, route.Pending, _transfers.ContainsKey(route.Id),
+                    .Select(route => new GameAssignment(route.Id, route.Pending, _transfers.ContainsKey(route.Id) || _exports.ContainsKey(route.Id),
                         worker.Dispatcher.HasLease(route.Id)))
                     .ToArray())
             { Phase = worker.Phase }).ToArray();
@@ -101,7 +102,7 @@ public sealed partial class GameServerRuntime
         public IEnumerable<GameCommandMessage> Unfinished => _unfinished;
         public int Pending => _unfinished.Count;
         public bool CanReceive => Owner.Phase is LifecyclePhase.Created or LifecyclePhase.Running
-            && Owner.Pending < Owner.Capacity && _state.HasRoom;
+            && !server._exports.ContainsKey(Id) && Owner.Pending < Owner.Capacity && _state.HasRoom;
 
         public void Rebind(WorkerHost replacement)
         {
@@ -145,6 +146,7 @@ public sealed partial class GameServerRuntime
         }
 
         public Task<TransferResult> Transfer(WorkerHost target, bool allowRunning) =>
+            server._exports.ContainsKey(Id) ? Task.FromResult(TransferResult.InProgress) :
             Owner.IsFaulted || target.IsFaulted ? Task.FromResult(TransferResult.Stopped)
                 : _state.Transfer(this, target, allowRunning);
 
@@ -198,6 +200,8 @@ public sealed partial class GameServerRuntime
 
         private Task<TransferResult> Begin(WorkerHost target, bool allowRunning)
         {
+            // Imported games can outnumber the initial set. Reserve one control per active handoff.
+            if (server._transfers.Count >= server._controlCapacity) return Task.FromResult(TransferResult.InProgress);
             var moving = new Moving(server._lateCommandCapacity);
             // Admission and Offer both take _lifecycle, so neither can pass this marker before Moving is set.
             if (!Owner.Dispatcher.TryRequestRelease(Id, allowRunning, () => Offer(target, moving)))

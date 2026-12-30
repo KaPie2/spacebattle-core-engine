@@ -1,0 +1,231 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using SpaceBattle.Lib.Server;
+
+namespace SpaceBattle.Server;
+
+public sealed class ServerMigrationService : IMigrationSourceGameHost
+{
+    private readonly GameServerOptions _options;
+    private readonly GameServerRuntime _runtime;
+    private readonly ConfiguredGameFactory _games;
+    private readonly CommandSubmissionService _submissions;
+    private readonly ConfiguredRequestValidator _validator;
+    private readonly HttpMigrationTransport _transport;
+    private readonly RemoteMigrationCoordinator _coordinator;
+    private readonly int _timeout;
+    private readonly Dictionary<string, string> _moved = new();
+    private readonly Dictionary<string, string> _exporting = new();
+    private readonly Dictionary<string, (byte[] Fingerprint, RemoteMigrationAck Ack)> _decisions = new();
+    private readonly SemaphoreSlim _forwarding;
+    private bool _stopping;
+    private object Gate => _options.GameGate;
+
+    public ServerMigrationService(MigrationOptions settings, GameServerOptions options, GameServerRuntime runtime,
+        ConfiguredGameFactory games, ConfiguredRequestValidator validator, CommandSubmissionService submissions,
+        HttpMigrationTransport transport)
+    {
+        _options = options;
+        _runtime = runtime;
+        _games = games;
+        _validator = validator;
+        _submissions = submissions;
+        _transport = transport;
+        _coordinator = new(this, transport);
+        _timeout = settings.TimeoutMilliseconds;
+        _forwarding = new(options.LateCommandCapacity, options.LateCommandCapacity);
+    }
+
+    public void StopAccepting()
+    {
+        lock (Gate) _stopping = true;
+    }
+
+    public void EnsureSnapshotSafe()
+    {
+        lock (Gate)
+            if (_exporting.Count != 0 && !string.IsNullOrWhiteSpace(_options.SaveSnapshotPath))
+                throw new InvalidOperationException("Cannot save a server with an unresolved migration.");
+    }
+
+    public async Task<MigrationResult> TransferAsync(string gameId, string target)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(target);
+        if (!_transport.HasPeer(target)) throw new ArgumentException("Unknown peer.");
+        using var deadline = new CancellationTokenSource(_timeout);
+        return await _coordinator.TransferAsync(gameId, target, deadline.Token);
+    }
+
+    public async Task<MigrationResult> ReconcileAsync(string operationId)
+    {
+        using var deadline = new CancellationTokenSource(_timeout);
+        return await _coordinator.ReconcileAsync(operationId, deadline.Token);
+    }
+
+    public async Task<GameMigrationPackage> PrepareExportAsync(string gameId, string target, string operationId,
+        CancellationToken token)
+    {
+        GameOptions game;
+        lock (Gate)
+        {
+            if (_stopping) throw new InvalidOperationException(SubmissionReasons.ServerStopped);
+            game = _options.Games.SingleOrDefault(g => g.Id == gameId) ?? throw new KeyNotFoundException(gameId);
+            if (!_exporting.TryAdd(gameId, operationId)) throw new InvalidOperationException(SubmissionReasons.Migrating);
+        }
+        var paused = false;
+        try
+        {
+            await _runtime.PauseForExportAsync(gameId, operationId, token);
+            paused = true;
+            var state = _games.CaptureDrained(gameId);
+            token.ThrowIfCancellationRequested();
+            return new(operationId, gameId, _options.ServerId, target, game.Generation, state,
+                ServerSnapshotReader.SupportedFormatVersion);
+        }
+        catch
+        {
+            lock (Gate)
+            {
+                if (paused) _runtime.FinishExport(gameId, operationId, false);
+                _exporting.Remove(gameId);
+            }
+            throw;
+        }
+    }
+
+    public void ResumeExportedGame(string gameId, string operationId)
+    {
+        lock (Gate)
+        {
+            _runtime.FinishExport(gameId, operationId, false);
+            _exporting.Remove(gameId);
+        }
+    }
+
+    public void FinalizeExportWithProxy(string gameId, string target, string operationId)
+    {
+        lock (Gate)
+        {
+            _runtime.FinishExport(gameId, operationId, true);
+            _games.Detach(gameId);
+            _options.Games.RemoveAll(game => game.Id == gameId);
+            _moved[gameId] = target;
+            _exporting.Remove(gameId);
+        }
+    }
+
+    public RemoteMigrationAck Accept(GameMigrationPackage package)
+    {
+        var id = package.OperationId;
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        var fingerprint = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(package));
+        lock (Gate)
+        {
+            if (_decisions.TryGetValue(id, out var previous))
+            {
+                if (previous.Ack.Status == RemoteAckStatus.Rejected) return previous.Ack;
+                return previous.Fingerprint.SequenceEqual(fingerprint)
+                    ? new(id, RemoteAckStatus.AlreadyAccepted)
+                    : new(id, RemoteAckStatus.Rejected, "OperationId has different content.");
+            }
+            RemoteMigrationAck ack;
+            try
+            {
+                package.ValidateFor(_options.ServerId);
+                if (_stopping || !_transport.HasPeer(package.SourceServerId) || _runtime.TryGet(package.GameId, out _))
+                    throw new InvalidOperationException("Destination unavailable, unknown peer or duplicate game.");
+                Activate(package);
+                ack = new(id, RemoteAckStatus.Accepted);
+            }
+            catch (Exception error) when (error is ArgumentException or InvalidOperationException or JsonException)
+            {
+                ack = new(id, RemoteAckStatus.Rejected, error.Message);
+            }
+            _decisions.Add(id, (fingerprint, ack));
+            return ack;
+        }
+    }
+
+    public IReadOnlyDictionary<string, string> PendingExports()
+    {
+        lock (Gate) return new Dictionary<string, string>(_exporting);
+    }
+
+    public RemoteOperationLookupStatus Status(string operationId)
+    {
+        lock (Gate)
+        {
+            if (!_decisions.TryGetValue(operationId, out var decision)) return RemoteOperationLookupStatus.NotFound;
+            return decision.Ack.Status == RemoteAckStatus.Accepted
+                ? RemoteOperationLookupStatus.Completed : RemoteOperationLookupStatus.Rejected;
+        }
+    }
+
+    // An explicit negative decision fences off any delayed POST for the same operation.
+    public RemoteOperationLookupStatus Resolve(string operationId)
+    {
+        lock (Gate)
+        {
+            _decisions.TryAdd(operationId, ([], new(operationId, RemoteAckStatus.Rejected, "Operation closed.")));
+            return Status(operationId);
+        }
+    }
+
+    private void Activate(GameMigrationPackage package)
+    {
+        var validator = new ServerSnapshotValidatorBuilder();
+        validator.BeginServer(package.FormatVersion, 0);
+        validator.BeginGame(package.GameId, package.Generation, _options.ServerId);
+        foreach (var item in package.State.Objects)
+            validator.AddObject(item ?? throw new ArgumentException("Missing ship."));
+        validator.EndGame();
+        validator.EndServer();
+        if (!validator.IsValid) throw new ArgumentException(string.Join(" ", validator.Errors));
+        var game = ServerRecoveryBootstrap.FromState(package.GameId, package.Generation, package.State);
+        new GameServerOptions { Games = [game] }.Validate();
+        var session = _games.Create(game) with { Publish = _games.Publish };
+        try { _runtime.ImportGame(session); }
+        catch
+        {
+            _games.Detach(game.Id);
+            throw;
+        }
+        _validator.SetGeneration(game);
+        _options.Games.Add(game);
+        _moved.Remove(game.Id);
+    }
+
+    public CommandAcceptedResponseDto SubmitForwarded(RemoteCommandEnvelope request)
+    {
+        lock (Gate)
+        {
+            if (_stopping) return new(false, SubmissionReasons.ServerStopped, request.CommandId);
+            // Never proxy recursively. The local registry rejects games that have moved again.
+            return _submissions.Submit(new(request.GameId, request.Command, request.Arguments,
+                request.Generation, request.CommandId));
+        }
+    }
+
+    public async Task<CommandAcceptedResponseDto> SubmitAsync(CommandRequestDto request)
+    {
+        string? target;
+        lock (Gate)
+        {
+            if (_stopping) return new(false, SubmissionReasons.ServerStopped, request.CommandId);
+            if (string.IsNullOrWhiteSpace(request.GameId) || !_moved.TryGetValue(request.GameId, out target))
+                return _submissions.Submit(request);
+        }
+        if (request.ResultChannelId is not null)
+            return new(false, SubmissionReasons.ResultChannelUnavailable, request.CommandId);
+        if (new CommandRequestValidator().Validate(request) is { } error)
+            return new(false, error, request.CommandId);
+        if (!_forwarding.Wait(0)) return new(false, SubmissionReasons.QueueFull, request.CommandId);
+        try
+        {
+            return await _transport.ForwardAsync(target, new(request.GameId, request.Command, request.Arguments,
+                request.Generation, request.CommandId), CancellationToken.None);
+        }
+        finally { _forwarding.Release(); }
+    }
+}

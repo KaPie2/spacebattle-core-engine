@@ -26,22 +26,7 @@ public sealed class ServerRecoveryBootstrap(GameServerOptions options, Configure
             game => game.State.Deserialize<GameStateSnapshotDto>(jsonOptions)!);
         if (states.Values.Any(state => state.Objects is null))
             throw new InvalidOperationException("Snapshot requires an objects array for each game.");
-        options.Games = snapshot.Games.Select(game => new GameOptions
-        {
-            Id = game.GameId,
-            Generation = game.Generation,
-            Objects = states[game.GameId].Objects.Select(obj =>
-                new MovingObjectOptions
-                {
-                    Id = obj.Id,
-                    Position = obj.Position,
-                    Velocity = obj.Velocity,
-                    Direction = [obj.Direction, obj.AngleDenominator],
-                    AngleVelocity = [obj.AngularVelocity, obj.AngleDenominator],
-                    FuelLevel = obj.FuelLevel,
-                    FuelConsumption = obj.FuelConsumption
-                }).ToList()
-        }).ToList();
+        options.Games = snapshot.Games.Select(game => FromState(game.GameId, game.Generation, states[game.GameId])).ToList();
         options.Validate();
         var requestValidator = new ConfiguredRequestValidator(options.Games);
         foreach (var game in snapshot.Games)
@@ -69,6 +54,23 @@ public sealed class ServerRecoveryBootstrap(GameServerOptions options, Configure
         return state.Games.Values.Select(game =>
             new GameSession(game.GameId, game.Scope, game.ScheduledGame, game.WorkerId, games.Publish)).ToArray();
     }
+
+    internal static GameOptions FromState(string id, long generation, GameStateSnapshotDto state) => new GameOptions
+    {
+        Id = id,
+        Generation = generation,
+        Objects = state.Objects.Select(obj =>
+            new MovingObjectOptions
+            {
+                Id = obj.Id,
+                Position = obj.Position,
+                Velocity = obj.Velocity,
+                Direction = [obj.Direction, obj.AngleDenominator],
+                AngleVelocity = [obj.AngularVelocity, obj.AngleDenominator],
+                FuelLevel = obj.FuelLevel,
+                FuelConsumption = obj.FuelConsumption
+            }).ToList()
+    };
 
     public async Task SaveAfterStopAsync(GameServerRuntime runtime)
     {

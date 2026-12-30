@@ -2,13 +2,15 @@ using SpaceBattle.Lib.Server;
 
 namespace SpaceBattle.Server;
 
-public sealed class CommandEndpoint(CommandSubmissionService submissions)
+public sealed class CommandEndpoint(CommandSubmissionService submissions, ServerMigrationService? migration = null)
 {
-    public IResult Handle(CommandRequestDto request)
+    public async Task<IResult> Handle(CommandRequestDto request)
     {
-        var response = submissions.Submit(request);
+        var response = migration is null ? submissions.Submit(request) : await migration.SubmitAsync(request);
         var status = response.Accepted ? StatusCodes.Status202Accepted : response.Reason switch
         {
+            SubmissionReasons.Migrating => StatusCodes.Status409Conflict,
+            SubmissionReasons.DeliveryUncertain => StatusCodes.Status502BadGateway,
             SubmissionReasons.UnknownGame => StatusCodes.Status404NotFound,
             SubmissionReasons.QueueFull => StatusCodes.Status429TooManyRequests,
             SubmissionReasons.ResultChannelFull => StatusCodes.Status429TooManyRequests,

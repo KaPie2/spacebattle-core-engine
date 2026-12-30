@@ -54,6 +54,19 @@ public sealed class GameWorker : IWorkerInbox
         return _inbox.TryAdd(new DeliverCommand(this, message));
     }
 
+    // Only drained, unleased games cross this boundary. Slot cleanup stays on the dispatcher.
+    private readonly ConcurrentQueue<ScheduledGame> _retired = new();
+
+    internal void Retire(string id)
+    {
+        if (_games.TryRemove(id, out var game)) _retired.Enqueue(game);
+    }
+
+    internal void RegisterEmpty(string id, ScheduledGame game)
+    {
+        if (!_games.TryAdd(id, game)) throw new InvalidOperationException("Duplicate game.");
+    }
+
     public void RunIteration()
     {
         if (_executors is not null)
@@ -64,6 +77,7 @@ public sealed class GameWorker : IWorkerInbox
                 if (completion.Error is not null) throw new InvalidOperationException("Game executor failed.", completion.Error);
             }
         }
+        while (_retired.TryDequeue(out var retired)) _scheduler.Release(retired, () => { });
         for (int received = 0; received < _incomingBatchSize && _inbox.TryTake(out var command); received++)
         {
             Process(command);

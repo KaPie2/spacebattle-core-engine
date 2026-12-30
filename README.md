@@ -185,3 +185,34 @@ dotnet run --project SpaceBattle.Server --no-launch-profile -- --GameServer:Rest
 Страница переподключится. Проверьте прежние позицию и топливо, отправьте Move и дождитесь [2,4]. При начальном запасе 100 и расходе 1 после двух движений останется 98. Командой dotnet test SpaceBattle.sln -c Release --filter FullyQualifiedName~TransferRecovery можно отдельно проверить перенос, сбой, восстановление координат, топлива и углов. Пути сохранения и загрузки по умолчанию не заданы.
 
 Для демонстрации аварии без специальной сетевой команды выполните `dotnet test SpaceBattle.sln -c Release --filter FullyQualifiedName~FatalExecutorFailure_JoinsLiveLeaseBeforeReplacement`. [Контракты API и снимка](documentation/CONTRACTS.md).
+
+## Перенос между двумя серверами
+
+Запуск из корня без настройки портов и ключей
+
+```powershell
+dotnet test SpaceBattle.sln -c Release --filter "FullyQualifiedName~RemoteTransferProcessTests|FullyQualifiedName~ServerExport"
+```
+
+Для ручной проверки выполните `dotnet build SpaceBattle.sln -c Release`. Откройте три терминала в корне проекта. Задайте одинаковую переменную окружения Migration__SharedKey длиной от 32 символов во всех терминалах. Параметры запуска второго узла переименуют обе стартовые игры, чтобы идентификаторы не пересекались.
+
+```powershell
+# Первый терминал
+dotnet run --project SpaceBattle.Server -c Release --no-build --no-launch-profile -- --GameServer:ServerId A --Migration:Peers:B http://127.0.0.1:5081
+# Второй терминал
+dotnet run --project SpaceBattle.Server -c Release --no-build --no-launch-profile -- --urls http://127.0.0.1:5081 --GameServer:ServerId B --GameServer:Games:0:Id game-3 --GameServer:Games:1:Id game-4 --Migration:Peers:A http://127.0.0.1:5080
+```
+
+В третьем терминале выполните
+
+```powershell
+$headers = @{ 'X-Migration-Key' = $env:Migration__SharedKey }
+$base = 'http://127.0.0.1:5080'
+$result = Invoke-RestMethod "$base/internal/transfers/start" -Method Post -Headers $headers -ContentType application/json -Body '{"gameId":"game-1","targetServerId":"B"}'
+$result
+if ($result.status -eq 'Completed') {
+    Invoke-RestMethod "$base/commands" -Method Post -ContentType application/json -Body '{"gameId":"game-1","command":"Move","arguments":{"objectId":"ship-1"},"generation":0,"commandId":"late"}'
+}
+```
+
+После выполнения команды [состояние на B](http://127.0.0.1:5081/games/game-1/state) покажет позицию [1,2] и топливо 99. Для Indeterminate используйте [сверку операции](documentation/CONTRACTS.md). Пересылка работает для одного перехода без WebSocket-канала. Оба процесса должны продолжать работу до окончания сверки.

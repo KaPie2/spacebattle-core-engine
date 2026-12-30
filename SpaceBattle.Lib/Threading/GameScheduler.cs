@@ -56,7 +56,7 @@ public sealed class GameScheduler
     // Called at the transfer marker, on the source dispatcher. Never wait for an executor here.
     internal void Release(ScheduledGame game, Action detached)
     {
-        var slot = _slots[game];
+        var slot = GetSlot(game);
         void Detach()
         {
             _slots.Remove(game);

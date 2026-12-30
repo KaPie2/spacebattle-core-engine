@@ -6,7 +6,7 @@ public static class ServerApplication
 {
     public static WebApplication Build(WebApplicationBuilder builder, GameServerRuntime runtime,
         CommandSubmissionService submissions, ResultChannelRegistry? results = null, TimeSpan? resultSendTimeout = null,
-        Func<Task>? afterStop = null)
+        Func<Task>? afterStop = null, ServerMigrationService? migration = null)
     {
         var timeout = resultSendTimeout ?? TimeSpan.FromSeconds(5);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
@@ -16,6 +16,7 @@ public static class ServerApplication
         {
             lock (stoppingGate)
             {
+                migration?.StopAccepting();
                 results?.StopAccepting();
                 return stopping ??= Drain();
             }
@@ -33,6 +34,7 @@ public static class ServerApplication
                 throw;
             }
             if (results is not null) await results.DrainAsync(timeout);
+            migration?.EnsureSnapshotSafe();
             if (afterStop is not null) await afterStop();
         }
         builder.Services.AddTransient<IHostedService>(_ => new GameServerLifetime(runtime, Stop));
@@ -64,7 +66,7 @@ public static class ServerApplication
             app.UseWebSockets();
             app.MapGet("/ws/results", new ResultWebSocketEndpoint(results, timeout).Handle);
         }
-        app.MapPost("/commands", new CommandEndpoint(submissions).Handle);
+        app.MapPost("/commands", new CommandEndpoint(submissions, migration).Handle);
         control?.Map(app, runtime);
         return app;
     }
