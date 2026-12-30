@@ -11,7 +11,8 @@ public sealed record GameRulesSnapshotDto(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GameBoundsDto? FieldBounds = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MaxStep = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? AllowedCommands = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool CheckCollisions = false);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool CheckCollisions = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? CollisionDamage = null);
 
 public sealed record CommandArgumentSpecDto(
     string Type = "string",
@@ -175,8 +176,16 @@ public static class GameRulePolicyCatalog
             if (rules.FieldBounds is { } bounds && (bounds.MinX > bounds.MaxX || bounds.MinY > bounds.MaxY))
                 errors.Add("Game rules FieldBounds requires MinX <= MaxX and MinY <= MaxY.");
 
-            if (rules.MaxStep is <= 0)
-                errors.Add("Game rules MaxStep must be positive.");
+            if (rules.MaxStep is <= 0 or > GameRulesDsl.MaxStepLimit)
+                errors.Add($"Game rules MaxStep must be between 1 and {GameRulesDsl.MaxStepLimit}.");
+
+            if (rules.CollisionDamage is { } dmg)
+            {
+                if (!rules.CheckCollisions)
+                    errors.Add("Game rules CollisionDamage requires CheckCollisions to be enabled.");
+                if (dmg < GameRulesDsl.MinCollisionDamage || dmg > GameRulesDsl.MaxCollisionDamage)
+                    errors.Add($"Game rules CollisionDamage must be between {GameRulesDsl.MinCollisionDamage} and {GameRulesDsl.MaxCollisionDamage}.");
+            }
 
             if (rules.AllowedCommands is { Count: > 0 } allowed)
             {

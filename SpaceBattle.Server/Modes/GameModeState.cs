@@ -12,7 +12,10 @@ public sealed record SetGameModeRequestDto(string Mode, string Opponent = "manua
 public sealed record StartGameRequestDto(
     string Mode = "realtime",
     string Opponent = "bot",
-    GameRulesSnapshotDto? Rules = null);
+    GameRulesSnapshotDto? Rules = null,
+    string? RulesDsl = null);
+
+public sealed record ValidateRulesDslRequestDto(string? Dsl);
 
 public sealed record ProgramStepRequestDto(string Command, JsonElement Arguments);
 
@@ -405,18 +408,30 @@ public sealed class GameModeRegistry
         }
     }
 
+    public DslValidationResultDto ValidateRulesDsl(string gameId, string? dsl) =>
+        _factory.ValidateRulesDsl(gameId, dsl);
+
     public GameModeViewDto StartGame(string gameId, StartGameRequestDto request)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ModeFactories.TryGetValue(request.Mode ?? string.Empty, out var createState))
             throw new ArgumentException("Unknown mode. Expected 'realtime' or 'programmed'.");
 
+        var effectiveRules = request.Rules;
+        if (request.RulesDsl is not null)
+        {
+            var dslResult = _factory.ValidateRulesDsl(gameId, request.RulesDsl);
+            if (!dslResult.Valid || dslResult.Rules is null)
+                throw new ArgumentException(string.Join(" ", dslResult.Errors.Select(e => $"Строка {e.Line}: {e.Message}")));
+            effectiveRules = dslResult.Rules;
+        }
+
         var nextState = createState(string.IsNullOrWhiteSpace(request.Opponent) ? "manual" : request.Opponent);
         var slot = GetOrCreateSlot(gameId);
         lock (slot.Gate)
         {
             slot.State.Exit(slot.Context);
-            _factory.ConfigureAndResetBeforeStart(gameId, request.Rules);
+            _factory.ConfigureAndResetBeforeStart(gameId, effectiveRules);
             slot.State = nextState;
             slot.State.Enter(slot.Context);
             return new GameModeViewDto(slot.State.Name, slot.State.Opponent, slot.State.ProgramRunning);

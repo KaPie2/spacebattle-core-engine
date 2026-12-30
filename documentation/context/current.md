@@ -1,5 +1,14 @@
 # Текущая передача контекста
 
+## 30.12.2026 — интеграция DSL правил с проксированием переноса (`57e1fd9`)
+
+Локальные изменения DSL правил совмещены с обновлениями `origin/feature/game-visualization` (`7efd107..57e1fd9`, проксирование перенесённых игр и сверка переносов). Эндпоинт `POST /games/{id}/rules/validate` подключён через `WithLocalGame`, группу `play` и `migration.Proxy`.
+
+- **DSL-движок и валидация:** [GameRulesDsl.cs](../../SpaceBattle.Lib/Server/GameRulesDsl.cs) (`GameRulesDsl.ParseAndValidate`, `Format`, закрытая грамматика, диапазоны `field_bounds`/`max_step`/`damage`, запрет дубликатов и конфликтов вроде `damage` при `check_collisions = off`), [GameRulesAndCommands.cs](../../SpaceBattle.Lib/Server/GameRulesAndCommands.cs) (`CollisionDamage`, валидация в `GameRulePolicyCatalog.Validate`).
+- **Серверные эндпоинты и урон от столкновений:** [ConfiguredGameFactory.cs](../../SpaceBattle.Server/Composition/ConfiguredGameFactory.cs) (`ValidateRulesDsl`, урон и завершение боя при столкновении в `Commands.CollisionHandler`, публикация снимка в `Publish`), [GameModeState.cs](../../SpaceBattle.Server/Modes/GameModeState.cs) (`StartGameRequestDto.RulesDsl`, `ValidateRulesDsl`), [GameModeEndpoints.cs](../../SpaceBattle.Server/Http/GameModeEndpoints.cs), [StateEndpoints.cs](../../SpaceBattle.Server/Http/StateEndpoints.cs) (`rulesDsl`, `defaultRulesDsl`), [RulesAndCommandsTests.cs](../../SpaceBattle.Lib.Tests/Server/RulesAndCommandsTests.cs).
+- **UI:** [monitor.html](../../SpaceBattle.Server/wwwroot/monitor.html) и [monitor.js](../../SpaceBattle.Server/wwwroot/monitor.js) — в стартовом `<dialog>` сохранены чекбоксы и добавлен редактор DSL (`#rule-dsl-input`) с пресетами, примерами синтаксиса, живой серверной проверкой `#dsl-status`, двусторонней синхронизацией и блокировкой кнопки «Начать игру» при ошибке DSL.
+- **Проверки:** `dotnet format SpaceBattle.sln --no-restore --verify-no-changes`, `dotnet test SpaceBattle.sln --configuration Release --nologo` (**363 теста пройдено**, `0` ошибок) и `py -3 scripts/check_harness.py` (`21 Markdown files, 5 skills, 0 errors`) пройдены на интегрированном дереве поверх `57e1fd9`.
+
 ## 29.12.2026 — локальная проверка П4
 
 После исправления отступов и переносов строк в трёх тестовых файлах проверка форматирования всего решения прошла.
@@ -47,13 +56,3 @@
 На базе `a8a8721` в ветке `feature/game-visualization` добавлены настройка правил в UI перед началом игры, здоровье кораблей (`Health`/`MaxHealth`), стрельба (`Fire` / `Ship.Fire`), условия победы/поражения и кнопка выхода из игры (`POST /games/{id}/exit`).
 
 На базе 9d33ddd монитор проверяет доступность получателя до паузы и предлагает сверку незавершённых операций. При сверке получатель подтверждает уже принятую игру либо закрывает операцию для запоздалого пакета. Вторая попытка запуска игры допустима только после подтверждения отказа. Прошли 16 целевых тестов и перенос двух кораблей A → B → A в отдельных локальных процессах. Для проверки на ноутбуках нужны запущенные процессы одной сессии.
-
-## Запрос и результат
-
-- **Здоровье, стрельба и правила до старта:** [Ship.cs](../../SpaceBattle.Lib/GameObjects/Ship.cs), [ShipSnapshot.cs](../../SpaceBattle.Lib/GameObjects/ShipSnapshot.cs), [ShipRulePolicies.cs](../../SpaceBattle.Lib/Commands/ShipRulePolicies.cs) (`FindBeamTarget`), [RegisterIoCDependencyShip.cs](../../SpaceBattle.Lib/IoC/RegisterIoCDependencyShip.cs) (`Ship.Fire` / `TransactionalFireCommand`), [GameRulesAndCommands.cs](../../SpaceBattle.Lib/Server/GameRulesAndCommands.cs), [ServerSnapshotContracts.cs](../../SpaceBattle.Lib/Server/Snapshots/ServerSnapshotContracts.cs), [ServerSnapshotBuilders.cs](../../SpaceBattle.Lib/Server/Snapshots/ServerSnapshotBuilders.cs), [GameServerOptions.cs](../../SpaceBattle.Server/Configuration/GameServerOptions.cs), [rules.txt](../../SpaceBattle.Server/rules.txt), [appsettings.json](../../SpaceBattle.Server/appsettings.json).
-- **Режимы, завершение игры и эндпоинты:** [ConfiguredGameFactory.cs](../../SpaceBattle.Server/Composition/ConfiguredGameFactory.cs) (`ConfigureAndResetBeforeStart`, `OnGameFinished`, `GameShotDto`, `GameOutcomeDto`, `SetExitedOutcome`), [GameModeState.cs](../../SpaceBattle.Server/Modes/GameModeState.cs) (`FinishedGameModeState`, `StartGameRequestDto`, `StartGame`, `ExitGame`, `FinishGame`, стрельба в `BotOpponentDriver`), [GameModeEndpoints.cs](../../SpaceBattle.Server/Http/GameModeEndpoints.cs) (`POST /games/{id}/start`, `POST /games/{id}/exit`), [StateEndpoints.cs](../../SpaceBattle.Server/Http/StateEndpoints.cs), [Program.cs](../../SpaceBattle.Server/Program.cs), [RulesAndCommandsTests.cs](../../SpaceBattle.Lib.Tests/Server/RulesAndCommandsTests.cs).
-- **UI:** [monitor.html](../../SpaceBattle.Server/wwwroot/monitor.html) и [monitor.js](../../SpaceBattle.Server/wwwroot/monitor.js) — редактор правил до начала игры в стартовом `<dialog>` (`burn_fuel`, `follow_heading`, `check_collisions`, `field_bounds`, `max_step`, `allowed_commands`, кнопка «По умолчанию»), кнопка «Выстрел» (`Fire`, клавиша `F`), лазерный луч и полоски здоровья кораблей в HUD и на SVG-поле, кнопка «Выйти», баннер исхода боя (`won` / `lost` / `exited`) и кнопка «Сыграть ещё раз».
-
-## Проверки и продолжение
-
-`dotnet format SpaceBattle.sln --no-restore --verify-no-changes` прошёл; `dotnet test SpaceBattle.sln --configuration Release --nologo` — **352 теста пройдено** (0 не пройдено, 0 пропущено); `py -3 scripts/check_harness.py` и live-проверка UI на `http://127.0.0.1:5097/monitor.html` (`1280×800` и `390×844`) выполнены; изменения в рабочей копии не закоммичены.

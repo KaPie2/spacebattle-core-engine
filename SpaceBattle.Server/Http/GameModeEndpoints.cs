@@ -36,6 +36,16 @@ public static class GameModeEndpoints
             migration?.Proxy(id)?.RequestAsync("mode", request, token) ??
             Task.FromResult(Mode(id, request)));
 
+        IResult ValidateRules(string id, ValidateRulesDslRequestDto request) => WithLocalGame(id, () =>
+        {
+            var result = modes.ValidateRulesDsl(id, request.Dsl);
+            return Results.Ok(result);
+        });
+        play?.MapPost("/{id}/rules/validate", ValidateRules);
+        app.MapPost("/games/{id}/rules/validate", (string id, ValidateRulesDslRequestDto request, CancellationToken token) =>
+            migration?.Proxy(id)?.RequestAsync("rules/validate", request, token) ??
+            Task.FromResult(ValidateRules(id, request)));
+
         IResult Start(string id, StartGameRequestDto request) => WithLocalGame(id, () =>
         {
             try
