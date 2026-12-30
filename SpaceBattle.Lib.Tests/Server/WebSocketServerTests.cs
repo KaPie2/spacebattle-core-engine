@@ -257,14 +257,17 @@ public sealed partial class HttpServerTests
         Path = "/ws/results"
     }.Uri;
 
-    private static async Task<(ClientWebSocket Socket, string Channel)> ConnectResults(RunningServer server)
+    private static Task<(ClientWebSocket Socket, string Channel)> ConnectResults(RunningServer server) =>
+        ConnectResults(WebSocketUri(server));
+
+    internal static async Task<(ClientWebSocket Socket, string Channel)> ConnectResults(Uri address)
     {
         var socket = new ClientWebSocket();
         socket.Options.AddSubProtocol(ResultWebSocketSession.Subprotocol);
         try
         {
             using var deadline = new CancellationTokenSource(Timeout);
-            await socket.ConnectAsync(WebSocketUri(server), deadline.Token);
+            await socket.ConnectAsync(address, deadline.Token);
             var ready = await ReadMessage(socket);
             Assert.Equal("ready", ready.GetProperty("type").GetString());
             Assert.Equal(1, ready.GetProperty("version").GetInt32());
@@ -288,7 +291,7 @@ public sealed partial class HttpServerTests
         return JsonSerializer.Deserialize<JsonElement>(bytes.ToArray());
     }
 
-    private static async Task<CommandResultDto> ReadResult(ClientWebSocket socket)
+    internal static async Task<CommandResultDto> ReadResult(ClientWebSocket socket)
     {
         var message = await ReadMessage(socket);
         Assert.Equal("commandResult", message.GetProperty("type").GetString());

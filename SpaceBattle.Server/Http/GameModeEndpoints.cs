@@ -4,13 +4,23 @@ namespace SpaceBattle.Server;
 
 public static class GameModeEndpoints
 {
-    public static void MapModes(this WebApplication app, GameServerRuntime runtime, GameModeRegistry modes)
+    public static void MapModes(this WebApplication app, GameServerRuntime runtime, GameModeRegistry modes,
+        ServerMigrationService? migration = null, RouteGroupBuilder? play = null)
     {
-        app.MapPost("/games/{id}/mode", (string id, SetGameModeRequestDto request) =>
+        IResult WithLocalGame(string id, Func<IResult> action)
         {
-            if (!runtime.TryGet(id, out _))
-                return Results.NotFound(new { reason = SubmissionReasons.UnknownGame });
+            lock (modes.GameGate)
+            {
+                if (!runtime.TryGet(id, out _))
+                    return Results.NotFound(new GameProgramResponseDto(false, SubmissionReasons.UnknownGame));
+                if (migration?.ExportTarget(id) is not null)
+                    return Results.Conflict(new GameProgramResponseDto(false, SubmissionReasons.Migrating));
+                return action();
+            }
+        }
 
+        IResult Mode(string id, SetGameModeRequestDto request) => WithLocalGame(id, () =>
+        {
             try
             {
                 var view = modes.SetMode(id, request);
@@ -21,20 +31,23 @@ public static class GameModeEndpoints
                 return Results.BadRequest(new { reason = error.Message });
             }
         });
+        play?.MapPost("/{id}/mode", Mode);
+        app.MapPost("/games/{id}/mode", (string id, SetGameModeRequestDto request, CancellationToken token) =>
+            migration?.Proxy(id)?.RequestAsync("mode", request, token) ??
+            Task.FromResult(Mode(id, request)));
 
-        app.MapPost("/games/{id}/rules/validate", (string id, ValidateRulesDslRequestDto request) =>
+        IResult ValidateRules(string id, ValidateRulesDslRequestDto request) => WithLocalGame(id, () =>
         {
-            if (!runtime.TryGet(id, out _))
-                return Results.NotFound(new { reason = SubmissionReasons.UnknownGame });
-
-            return Results.Ok(modes.ValidateRulesDsl(id, request.Dsl));
+            var result = modes.ValidateRulesDsl(id, request.Dsl);
+            return Results.Ok(result);
         });
+        play?.MapPost("/{id}/rules/validate", ValidateRules);
+        app.MapPost("/games/{id}/rules/validate", (string id, ValidateRulesDslRequestDto request, CancellationToken token) =>
+            migration?.Proxy(id)?.RequestAsync("rules/validate", request, token) ??
+            Task.FromResult(ValidateRules(id, request)));
 
-        app.MapPost("/games/{id}/start", (string id, StartGameRequestDto request) =>
+        IResult Start(string id, StartGameRequestDto request) => WithLocalGame(id, () =>
         {
-            if (!runtime.TryGet(id, out _))
-                return Results.NotFound(new { reason = SubmissionReasons.UnknownGame });
-
             try
             {
                 var view = modes.StartGame(id, request);
@@ -45,29 +58,41 @@ public static class GameModeEndpoints
                 return Results.BadRequest(new { reason = error.Message });
             }
         });
+        play?.MapPost("/{id}/start", Start);
+        app.MapPost("/games/{id}/start", (string id, StartGameRequestDto request, CancellationToken token) =>
+            migration?.Proxy(id)?.RequestAsync("start", request, token) ??
+            Task.FromResult(Start(id, request)));
 
-        app.MapPost("/games/{id}/exit", (string id) =>
+        IResult Exit(string id) => WithLocalGame(id, () =>
         {
-            if (!runtime.TryGet(id, out _))
-                return Results.NotFound(new { reason = SubmissionReasons.UnknownGame });
-
             var outcome = modes.ExitGame(id);
             return Results.Ok(outcome);
         });
+        play?.MapPost("/{id}/exit", Exit);
+        app.MapPost("/games/{id}/exit", (string id, CancellationToken token) =>
+            migration?.Proxy(id)?.RequestAsync("exit", new { }, token) ??
+            Task.FromResult(Exit(id)));
 
-        app.MapPost("/games/{id}/program", (string id, GameProgramRequestDto request) =>
+        app.MapPost("/games/{id}/program", async Task<IResult> (string id, GameProgramRequestDto request) =>
         {
-            if (!runtime.TryGet(id, out _))
-                return Results.NotFound(new GameProgramResponseDto(false, SubmissionReasons.UnknownGame));
-
-            var result = modes.StartProgram(id, request);
-            if (!result.Accepted)
-            {
-                var code = result.Reason == SubmissionReasons.StaleGeneration ? 409 : 400;
-                return Results.Json(result, statusCode: code);
-            }
-
-            return Results.Accepted(value: result);
+            if (migration?.Proxy(id) is { } proxy)
+                return ProgramResponse(await proxy.StartProgramAsync(request));
+            return WithLocalGame(id, () => ProgramResponse(modes.StartProgram(id, request)));
         });
+    }
+
+    private static IResult ProgramResponse(GameProgramResponseDto result)
+    {
+        if (result.Accepted) return Results.Accepted(value: result);
+        var status = result.Reason switch
+        {
+            SubmissionReasons.UnknownGame => 404,
+            SubmissionReasons.StaleGeneration or SubmissionReasons.Migrating or SubmissionReasons.ResultChannelUnavailable => 409,
+            SubmissionReasons.QueueFull or SubmissionReasons.ResultChannelFull => 429,
+            SubmissionReasons.DeliveryUncertain => 502,
+            SubmissionReasons.ServerStopped => 503,
+            _ => 400
+        };
+        return Results.Json(result, statusCode: status);
     }
 }

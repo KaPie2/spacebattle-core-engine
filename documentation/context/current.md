@@ -1,7 +1,5 @@
 # Текущая передача контекста
 
-На базе `ed27e33` добавлены [игровое поле](../../SpaceBattle.Server/wwwroot/monitor.html), управление кораблями в реальном времени и выполнение программы команд. Отображаются курс, траектория, топливо и здоровье. Реализованы стрельба, урон при столкновениях и завершение игры. Добавлен запуск двух серверов по HTTPS в конфигурации LaptopDemo.
+На базе `b9f094b` добавлены проверка доступности получателя до паузы, сверка переноса по идентификатору и сохранение режима игры. После подтверждения [RemoteGameProxy](../../SpaceBattle.Server/Migration/RemoteGameProxy.cs) пересылает запросы с исходного адреса. Результаты поступают в прежний WebSocket. При потере подтверждения команда автоматически не повторяется.
 
-До старта игры [редактор](../../SpaceBattle.Server/wwwroot/monitor.js) отправляет правила на проверку через `POST /games/{id}/rules/validate`. [Обработчик](../../SpaceBattle.Server/Http/GameModeEndpoints.cs) проверяет наличие локальной игры и передаёт текст в [GameModeState](../../SpaceBattle.Server/Modes/GameModeState.cs).
-
-В Release прошли 354 теста, включая [правила и команды](../../SpaceBattle.Lib.Tests/Server/RulesAndCommandsTests.cs) и [перенос между процессами](../../SpaceBattle.Lib.Tests/Server/RemoteTransferProcessTests.cs). Проверены форматирование и синтаксис monitor.js.
+[Сценарии переноса](../../SpaceBattle.Lib.Tests/Server/RemoteTransferProcessTests.cs) охватывают два процесса, двух клиентов, возврат игры и потерю связи. Протокол описан в [контрактах](../CONTRACTS.md).

@@ -48,6 +48,21 @@ public sealed class HttpMigrationTransport : IRemoteMigrationTransport, IDisposa
         _client.DefaultRequestHeaders.Add("X-Migration-Key", options.SharedKey);
     }
     public bool HasPeer(string peer) => _options.Peers.ContainsKey(peer);
+
+    internal async Task<HttpResponseMessage> SendProxyAsync(string peer, string path, object? body, CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(body is null ? HttpMethod.Get : HttpMethod.Post,
+            Address(peer, "internal/transfers/play/" + path));
+        if (body is not null) request.Content = JsonContent.Create(body);
+        return await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+    }
+    public async Task<RemoteOperationLookupStatus> ResolveAsync(string peer, string operationId, CancellationToken token)
+    {
+        var path = "internal/transfers/" + Uri.EscapeDataString(operationId) + "/resolve";
+        using var response = await _client.PostAsync(Address(peer, path), null, token);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<RemoteOperationLookupStatus>(cancellationToken: token);
+    }
     private Uri Address(string peer, string path) => new(new Uri(_options.Peers[peer].TrimEnd('/') + "/"), path);
     public async Task<RemoteMigrationAck> SendMigrationAsync(GameMigrationPackage package, CancellationToken token)
     {
