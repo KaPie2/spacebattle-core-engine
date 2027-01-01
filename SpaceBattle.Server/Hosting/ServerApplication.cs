@@ -66,7 +66,8 @@ public static class ServerApplication
             app.UseWebSockets();
             app.MapGet("/ws/results", new ResultWebSocketEndpoint(results, timeout).Handle);
         }
-        app.MapPost("/commands", new CommandEndpoint(submissions, migration).Handle);
+        app.MapPost("/commands", new CommandEndpoint(submissions, migration).Handle)
+            .WithMetadata(new PlayerAction());
         control?.Map(app, runtime);
         return app;
     }

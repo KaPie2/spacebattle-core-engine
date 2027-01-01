@@ -114,6 +114,7 @@ h1.brand {
 }
 
 select,
+input[type="password"],
 input[type="number"],
 button {
   min-block-size: 2.375rem;
@@ -130,6 +131,7 @@ button {
 }
 
 select,
+input[type="password"],
 input[type="number"] {
   border: 1px solid var(--control-border);
   background: var(--surface-raised);
@@ -444,7 +446,8 @@ time {
   color: var(--good);
 }
 
-dialog#mode-dialog {
+dialog#mode-dialog,
+dialog#role-dialog {
   inline-size: min(46rem, calc(100dvw - 2rem));
   max-block-size: 92dvb;
   overflow-y: auto;
@@ -456,7 +459,10 @@ dialog#mode-dialog {
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
 }
 
-dialog#mode-dialog::backdrop {
+dialog#role-dialog { inline-size: min(27rem, calc(100dvw - 2rem)); }
+#access-error { color: var(--danger); }
+dialog#mode-dialog::backdrop,
+dialog#role-dialog::backdrop {
   background: rgba(5, 8, 15, 0.78);
 }
 
@@ -704,11 +710,16 @@ dialog#mode-dialog::backdrop {
       <div class="topbar-row">
         <h1 class="brand">SpaceBattle</h1>
         <div class="control-group">
+          <strong id="role-name" aria-live="polite">Наблюдатель</strong>
+          <button type="button" class="secondary compact" id="role-open">Войти по коду</button>
+          <button type="button" class="secondary compact" id="role-logout" hidden>Стать наблюдателем</button>
+        </div>
+        <div class="control-group">
           <label class="field-label" for="games">Игра <select id="games"></select></label>
           <span id="owner" class="mode-tag" role="status" hidden></span>
           <label class="field-label" for="ships">Корабль <select id="ships"></select></label>
-          <button id="mode-btn" type="button" class="secondary">Новая игра</button>
-          <button id="exit-btn" type="button" class="danger">Выйти</button>
+          <button id="mode-btn" hidden type="button" class="secondary">Новая игра</button>
+          <button id="exit-btn" hidden type="button" class="danger">Завершить игру</button>
         </div>
         <div id="migration" class="control-group" hidden>
           <label class="field-label" for="target">Сервер назначения <select id="target"></select></label>
@@ -716,12 +727,24 @@ dialog#mode-dialog::backdrop {
         </div>
       </div>
 
-      <div class="topbar-row">
+      <div class="topbar-row" hidden>
         <div id="command-actions" class="control-group"></div>
         <div id="command-params" class="control-group"></div>
       </div>
     </form>
 
+    <dialog id="role-dialog" aria-labelledby="access-title">
+      <form class="dialog-form" id="access-form">
+        <h2 class="dialog-title" id="access-title">Вход в игру</h2>
+        <label for="access-code">Код игрока или администратора из терминала сервера</label>
+        <input id="access-code" type="password" required autocomplete="off" maxlength="256">
+        <p id="access-error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button type="button" class="secondary" id="access-cancel">Отмена</button>
+          <button type="submit" class="primary">Войти</button>
+        </div>
+      </form>
+    </dialog>
     <p id="connection-error" class="error-banner" role="alert" hidden></p>
     <p id="collision-banner" class="error-banner" role="status" hidden></p>
     <div id="outcome-banner" class="outcome-banner" role="status" hidden>

@@ -111,6 +111,7 @@ flowchart LR
 
 ## HTTP-хост в рабочем дереве
 
+- [Проверка ролей](../SpaceBattle.Server/Http/MonitorAccess.cs) и [тесты доступа](../SpaceBattle.Lib.Tests/Server/MonitorAccessTests.cs).
 - Вход и запуск: [Program](../SpaceBattle.Server/Program.cs), [CommandEndpoint](../SpaceBattle.Server/Http/CommandEndpoint.cs), [инструкция запуска](../README.md).
 - Сборка и конфигурация: [ServerApplication](../SpaceBattle.Server/Hosting/ServerApplication.cs), [ConfiguredGameFactory](../SpaceBattle.Server/Composition/ConfiguredGameFactory.cs), [GameServerOptions](../SpaceBattle.Server/Configuration/GameServerOptions.cs).
 - [GameServerLifetime](../SpaceBattle.Server/Hosting/GameServerLifetime.cs) запускает и останавливает [GameServerRuntime](../SpaceBattle.Lib/Server/Runtime/GameServerRuntime.cs). Переходы [WorkerHost](../SpaceBattle.Lib/Server/Runtime/WorkerHost.cs) проверяются в [WorkerLifecycleTests](../SpaceBattle.Lib.Tests/Threading/WorkerLifecycleTests.cs).

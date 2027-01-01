@@ -13,6 +13,42 @@ namespace SpaceBattle.Lib.Tests.Server;
 
 public sealed class RemoteTransferProcessTests
 {
+    [Fact]
+    public async Task MonitorRoles_RestrictCommandsAndAdministration()
+    {
+        await using var server = await Node.Start("A", new() { ["B"] = "http://127.0.0.1:1" }, true, true);
+        var client = server.Client;
+        var admin = await client.GetFromJsonAsync<JsonElement>("/monitor/role");
+        Assert.Equal("admin", admin.GetProperty("role").GetString());
+        using var validation = await client.PostAsJsonAsync("/games/game-1/rules/validate", new { dsl = "rule burn_fuel = on" });
+        Assert.Equal(HttpStatusCode.OK, validation.StatusCode);
+        client.DefaultRequestHeaders.Remove("X-Game-Code");
+        using var state = await client.GetAsync("/games/game-1/state");
+        Assert.Equal(HttpStatusCode.OK, state.StatusCode);
+        using var denied = await client.PostAsJsonAsync("/commands", Move("game-1", "observer"));
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        using var blocked = await client.PostAsJsonAsync("/games/game-1/program", new { steps = Array.Empty<object>() });
+        Assert.Equal(HttpStatusCode.Forbidden, blocked.StatusCode);
+        client.DefaultRequestHeaders.Add("X-Game-Code", "admin");
+        var observer = await client.GetFromJsonAsync<JsonElement>("/monitor/role");
+        Assert.Equal("observer", observer.GetProperty("role").GetString());
+        client.DefaultRequestHeaders.Remove("X-Game-Code");
+        client.DefaultRequestHeaders.Add("X-Game-Code", PlayerCode);
+        var player = await client.GetFromJsonAsync<JsonElement>("/monitor/role");
+        Assert.Equal("player", player.GetProperty("role").GetString());
+        using var program = await client.PostAsJsonAsync("/games/game-1/program", new { steps = Array.Empty<object>() });
+        Assert.Equal(HttpStatusCode.BadRequest, program.StatusCode);
+        using var move = await client.PostAsJsonAsync("/commands", Move("game-1", "player"));
+        Assert.Equal(HttpStatusCode.Accepted, move.StatusCode);
+        foreach (var path in new[] { "/games/game-1/start", "/games/game-1/exit", "/games/game-1/mode", "/games/game-1/rules/validate", "/monitor/transfer", "/monitor/resolve/unknown" })
+        {
+            using var forbidden = await client.PostAsJsonAsync(path, new { });
+            Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+        }
+    }
+
+    private const string PlayerCode = "test-player-code-1234";
+    private const string AdminCode = "test-admin-code-1234";
     private const string Key = "local-test-key-only-0123456789abcdef";
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
 
@@ -287,10 +323,14 @@ public sealed class RemoteTransferProcessTests
         using var unauthenticated = await target.Client.GetAsync("/internal/transfers/play/game-1/state");
         Assert.Equal(HttpStatusCode.Unauthorized, unauthenticated.StatusCode);
 
+        using var player = new HttpClient { BaseAddress = source.Client.BaseAddress, Timeout = Timeout };
+        player.DefaultRequestHeaders.Add("X-Game-Code", PlayerCode);
+        using var forbidden = await player.PostAsync("/games/game-1/exit", null);
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
         var request = Move("game-1", "same-id") with { ResultChannelId = first.Channel };
         using var stale = await source.Client.PostAsJsonAsync("/commands", request with { Generation = 99 });
         Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
-        using var move = await source.Client.PostAsJsonAsync("/commands", request);
+        using var move = await player.PostAsJsonAsync("/commands", request);
         using var rotate = await source.Client.PostAsJsonAsync("/commands", request with { Command = "Rotate", ResultChannelId = second.Channel });
         Assert.Equal(HttpStatusCode.Accepted, move.StatusCode);
         Assert.Equal(HttpStatusCode.Accepted, rotate.StatusCode);
@@ -308,7 +348,7 @@ public sealed class RemoteTransferProcessTests
         using var mode = await source.Client.PostAsJsonAsync("/games/game-1/mode", new SetGameModeRequestDto("programmed"));
         mode.EnsureSuccessStatusCode();
         var step = new ProgramStepRequestDto("Move", request.Arguments);
-        using var program = await source.Client.PostAsJsonAsync("/games/game-1/program",
+        using var program = await player.PostAsJsonAsync("/games/game-1/program",
             new GameProgramRequestDto(0, [step, step], second.Channel));
         Assert.Equal(HttpStatusCode.Accepted, program.StatusCode);
         var ids = (await program.Content.ReadFromJsonAsync<GameProgramResponseDto>())!.CommandIds!;
@@ -476,6 +516,8 @@ public sealed class RemoteTransferProcessTests
                 RedirectStandardOutput = true,
                 RedirectStandardError = true
             };
+            start.Environment["Access__PlayerCode"] = PlayerCode;
+            start.Environment["Access__AdminCode"] = AdminCode;
             start.ArgumentList.Add(typeof(ServerApplication).Assembly.Location);
             if (role is not null)
             {
@@ -533,6 +575,7 @@ public sealed class RemoteTransferProcessTests
         {
             Url = await _ready.Task.WaitAsync(Timeout);
             Client.BaseAddress = new Uri(Url);
+            Client.DefaultRequestHeaders.Add("X-Game-Code", AdminCode);
         }
         public static Node StartLaptop(string role, string ip)
         {

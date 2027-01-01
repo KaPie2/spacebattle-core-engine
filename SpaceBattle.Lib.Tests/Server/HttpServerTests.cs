@@ -258,11 +258,12 @@ public sealed partial class HttpServerTests
 
         public static async Task<RunningServer> Start(GameServerOptions options, IGameCommandFactory? factory = null,
             Func<ICommand, Exception, ICommand>? handler = null, string? workerKey = null, bool balancing = false,
-            MigrationOptions? migration = null)
+            MigrationOptions? migration = null, Action<WebApplication>? configure = null)
         {
             var server = new RunningServer(options, factory, handler, workerKey, balancing, migration);
             try
             {
+                configure?.Invoke(server.App);
                 await server.App.StartAsync();
                 server.Client.BaseAddress = new Uri(server.App.Urls.Single());
                 return server;

@@ -78,7 +78,7 @@ public static class GameModeEndpoints
             if (migration?.Proxy(id) is { } proxy)
                 return ProgramResponse(await proxy.StartProgramAsync(request));
             return WithLocalGame(id, () => ProgramResponse(modes.StartProgram(id, request)));
-        });
+        }).WithMetadata(new PlayerAction());
     }
 
     private static IResult ProgramResponse(GameProgramResponseDto result)
