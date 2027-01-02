@@ -1,4 +1,5 @@
 using System.Text.Json;
+using SpaceBattle.Lib;
 using SpaceBattle.Lib.Server;
 
 namespace SpaceBattle.Server;
@@ -7,9 +8,13 @@ namespace SpaceBattle.Server;
 internal sealed class RemoteGameProxy(string gameId, string peer, HttpMigrationTransport transport,
     ResultChannelRegistry? channels, SemaphoreSlim capacity, int timeout, CancellationToken stopping)
 {
-    public async Task<IResult> RequestAsync(string action, object? body, CancellationToken aborted)
+    public Task<IResult> RequestAsync(string action, object? body, CancellationToken aborted) =>
+        !capacity.Wait(0)
+            ? Task.FromResult(Results.StatusCode(429))
+            : ExecuteProxyRequestAsync(action, body, aborted);
+
+    private async Task<IResult> ExecuteProxyRequestAsync(string action, object? body, CancellationToken aborted)
     {
-        if (!capacity.Wait(0)) return Results.StatusCode(429);
         try
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stopping, aborted);
@@ -26,48 +31,66 @@ internal sealed class RemoteGameProxy(string gameId, string peer, HttpMigrationT
 
     public async Task<CommandAcceptedResponseDto> SubmitAsync(CommandRequestDto command)
     {
-        if (new CommandRequestValidator().Validate(command) is { } error)
-            return new(false, error, command.CommandId);
-        if (command.ResultChannelId is null)
+        var error = new CommandRequestValidator().Validate(command);
+        return error is not null
+            ? new(false, error, command.CommandId)
+            : command.ResultChannelId is null
+                ? await ForwardWithoutChannelAsync(command)
+                : await ForwardWithChannelAsync(command);
+    }
+
+    private async Task<CommandAcceptedResponseDto> ForwardWithoutChannelAsync(CommandRequestDto command)
+    {
+        return !capacity.Wait(0)
+            ? new(false, SubmissionReasons.QueueFull, command.CommandId)
+            : await SendForwardedAsync(command);
+    }
+
+    private async Task<CommandAcceptedResponseDto> SendForwardedAsync(CommandRequestDto command)
+    {
+        try
         {
-            if (!capacity.Wait(0)) return new(false, SubmissionReasons.QueueFull, command.CommandId);
-            try
-            {
-                return await transport.ForwardAsync(peer, new(gameId, command.Command, command.Arguments,
-                    command.Generation, command.CommandId), stopping);
-            }
-            finally { capacity.Release(); }
+            return await transport.ForwardAsync(peer, new(gameId, command.Command, command.Arguments,
+                command.Generation, command.CommandId), stopping);
         }
+        finally { capacity.Release(); }
+    }
+
+    private async Task<CommandAcceptedResponseDto> ForwardWithChannelAsync(CommandRequestDto command)
+    {
         var result = await SendAsync(new(gameId, command with { ResultChannelId = null }, null, true),
             command.ResultChannelId, 1, command.Generation);
         return new(result.Accepted, result.Reason, command.CommandId);
     }
 
-    public Task<GameProgramResponseDto> StartProgramAsync(GameProgramRequestDto program)
-    {
-        if (program.Steps is not { Count: > 0 and <= 50 })
-            return Task.FromResult(new GameProgramResponseDto(false, SubmissionReasons.InvalidArguments));
-        return SendAsync(new(gameId, null, program with { ResultChannelId = null }, program.ResultChannelId is not null),
-            program.ResultChannelId, program.Steps.Count, program.Generation);
-    }
+    public Task<GameProgramResponseDto> StartProgramAsync(GameProgramRequestDto program) =>
+        program.Steps is not { Count: > 0 and <= 50 }
+            ? Task.FromResult(new GameProgramResponseDto(false, SubmissionReasons.InvalidArguments))
+            : SendAsync(new(gameId, null, program with { ResultChannelId = null }, program.ResultChannelId is not null),
+                program.ResultChannelId, program.Steps.Count, program.Generation);
 
-    private async Task<GameProgramResponseDto> SendAsync(ProxySubmission request, string? channelId, int count, long generation)
+    private Task<GameProgramResponseDto> SendAsync(ProxySubmission request, string? channelId, int count, long generation) =>
+        !capacity.Wait(0)
+            ? Task.FromResult(new GameProgramResponseDto(false, SubmissionReasons.QueueFull))
+            : ExecuteStreamingAsync(request, channelId, count, generation);
+
+    private async Task<GameProgramResponseDto> ExecuteStreamingAsync(
+        ProxySubmission request,
+        string? channelId,
+        int count,
+        long generation)
     {
-        if (!capacity.Wait(0)) return new(false, SubmissionReasons.QueueFull);
         var slots = new List<ICommandResultReservation>();
         HttpResponseMessage? response = null;
         var streaming = false;
         try
         {
-            if (channelId is not null)
+            Guard.Require(channelId is null || channels is not null,
+                () => new InvalidOperationException(SubmissionReasons.ResultChannelUnavailable));
+            Guard.When(channelId is not null, () =>
             {
-                if (channels is null) return new(false, SubmissionReasons.ResultChannelUnavailable);
-                try
-                {
-                    for (var i = 0; i < count; i++) slots.Add(channels.Reserve(channelId));
-                }
-                catch (InvalidOperationException error) { return new(false, error.Message); }
-            }
+                for (var i = 0; i < count; i++) slots.Add(channels!.Reserve(channelId!));
+            });
 
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stopping);
             deadline.CancelAfter(timeout);
@@ -75,15 +98,25 @@ internal sealed class RemoteGameProxy(string gameId, string peer, HttpMigrationT
             response.EnsureSuccessStatusCode();
             var reader = new StreamReader(await response.Content.ReadAsStreamAsync(deadline.Token));
             var admission = await ReadAsync<GameProgramResponseDto>(reader, deadline.Token);
-            if (!admission.Accepted || channelId is null) return admission;
-            if (admission.CommandIds is not { } ids || ids.Count != count || ids.Any(string.IsNullOrWhiteSpace) ||
-                ids.Distinct().Count() != count || request.Command is { } command && ids[0] != command.CommandId)
-                throw new IOException("Unexpected command IDs in proxy response.");
+            return Guard.Match(
+                !admission.Accepted || channelId is null,
+                () => admission,
+                () =>
+                {
+                    var ids = admission.CommandIds;
+                    Guard.Require(ids is not null && ids.Count == count && !ids.Any(string.IsNullOrWhiteSpace)
+                        && ids.Distinct().Count() == count && !(request.Command is { } command && ids[0] != command.CommandId),
+                        () => new IOException("Unexpected command IDs in proxy response."));
 
-            // Keep the response and quota until execution, without delaying HTTP 202.
-            streaming = true;
-            _ = RelayAsync(response, reader, generation, ids.Zip(slots).ToDictionary(p => p.First, p => p.Second));
-            return admission;
+                    // Keep the response and quota until execution, without delaying HTTP 202.
+                    streaming = true;
+                    _ = RelayAsync(response, reader, generation, ids!.Zip(slots).ToDictionary(p => p.First, p => p.Second));
+                    return admission;
+                });
+        }
+        catch (InvalidOperationException error)
+        {
+            return new(false, error.Message);
         }
         catch (Exception error) when (IsTransportError(error))
         {
@@ -91,12 +124,12 @@ internal sealed class RemoteGameProxy(string gameId, string peer, HttpMigrationT
         }
         finally
         {
-            if (!streaming)
+            Guard.When(!streaming, () =>
             {
                 response?.Dispose();
                 foreach (var slot in slots) slot.Dispose();
                 capacity.Release();
-            }
+            });
         }
     }
 
@@ -110,10 +143,13 @@ internal sealed class RemoteGameProxy(string gameId, string peer, HttpMigrationT
             while (remaining.Count > 0)
             {
                 var result = await ReadAsync<CommandResultDto>(reader, lifetime.Token);
-                if (result.GameId != gameId || result.Generation != generation || string.IsNullOrEmpty(result.CommandId) ||
-                    !remaining.Remove(result.CommandId, out var slot))
-                    throw new IOException("Unexpected proxy result.");
-                slot.Publish(result);
+                ICommandResultReservation? slot = null;
+                var validResult = result.GameId == gameId
+                    && result.Generation == generation
+                    && !string.IsNullOrEmpty(result.CommandId)
+                    && remaining.Remove(result.CommandId, out slot);
+                Guard.Require(validResult, () => new IOException("Unexpected proxy result."));
+                slot!.Publish(result);
             }
         }
         catch (Exception error) when (IsTransportError(error))

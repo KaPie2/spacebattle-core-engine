@@ -1,4 +1,5 @@
 using System.Text.Json;
+using SpaceBattle.Lib;
 using SpaceBattle.Lib.Server;
 
 namespace SpaceBattle.Server;
@@ -27,61 +28,45 @@ public sealed class GameServerOptions
     public GameRulesSnapshotDto LoadRules() =>
         LoadConfiguredRules() ?? new GameRulesSnapshotDto(BurnFuel: true, FollowHeading: FollowHeading);
 
-    public GameRulesSnapshotDto? LoadConfiguredRules()
-    {
-        if (string.IsNullOrWhiteSpace(RulesPath))
-            return FollowHeading ? new GameRulesSnapshotDto(BurnFuel: true, FollowHeading: true) : null;
-
-        var path = ResolveExistingPath(RulesPath, "Rules");
-        return GameRulesTxtParser.Parse(File.ReadAllText(path));
-    }
+    public GameRulesSnapshotDto? LoadConfiguredRules() =>
+        string.IsNullOrWhiteSpace(RulesPath)
+            ? (FollowHeading ? new GameRulesSnapshotDto(BurnFuel: true, FollowHeading: true) : null)
+            : GameRulesTxtParser.Parse(File.ReadAllText(ResolveExistingPath(RulesPath, "Rules")));
 
     public IReadOnlyDictionary<string, CommandDefinitionDto> LoadCommands() =>
         LoadConfiguredCommands() ?? GameRulePolicyCatalog.DefaultCommands();
 
-    public IReadOnlyDictionary<string, CommandDefinitionDto>? LoadConfiguredCommands()
-    {
-        if (!string.IsNullOrWhiteSpace(CommandsPath))
-        {
-            var path = ResolveExistingPath(CommandsPath, "Commands");
-            var raw = LoadCommandsFile(File.ReadAllText(path));
-            return ConvertCommands(raw);
-        }
-
-        if (Commands is { Count: > 0 })
-            return ConvertCommands(Commands);
-
-        return null;
-    }
+    public IReadOnlyDictionary<string, CommandDefinitionDto>? LoadConfiguredCommands() =>
+        !string.IsNullOrWhiteSpace(CommandsPath)
+            ? ConvertCommands(LoadCommandsFile(File.ReadAllText(ResolveExistingPath(CommandsPath, "Commands"))))
+            : Commands is { Count: > 0 }
+                ? ConvertCommands(Commands)
+                : null;
 
     private static string ResolveExistingPath(string configuredPath, string label)
     {
-        if (File.Exists(configuredPath))
-            return Path.GetFullPath(configuredPath);
-
-        if (!Path.IsPathRooted(configuredPath))
-        {
-            var baseCandidate = Path.Combine(AppContext.BaseDirectory, configuredPath);
-            if (File.Exists(baseCandidate))
-                return baseCandidate;
-        }
-
-        throw new FileNotFoundException($"{label} file '{configuredPath}' was not found.", configuredPath);
+        var baseCandidate = !Path.IsPathRooted(configuredPath)
+            ? Path.Combine(AppContext.BaseDirectory, configuredPath)
+            : configuredPath;
+        return File.Exists(configuredPath)
+            ? Path.GetFullPath(configuredPath)
+            : File.Exists(baseCandidate)
+                ? baseCandidate
+                : throw new FileNotFoundException($"{label} file '{configuredPath}' was not found.", configuredPath);
     }
 
     private static Dictionary<string, CommandDefinitionOptions> LoadCommandsFile(string json)
     {
         using var document = JsonDocument.Parse(json);
         var options = new JsonSerializerOptions(JsonSerializerDefaults.Web) { PropertyNameCaseInsensitive = true };
-        if (document.RootElement.ValueKind == JsonValueKind.Object &&
-            document.RootElement.TryGetProperty("Commands", out var nested))
-        {
-            return nested.Deserialize<Dictionary<string, CommandDefinitionOptions>>(options)
-                ?? throw new ArgumentException("Commands JSON section is invalid.");
-        }
-
-        return JsonSerializer.Deserialize<Dictionary<string, CommandDefinitionOptions>>(json, options)
-            ?? throw new ArgumentException("Commands JSON is invalid.");
+        JsonElement nested = default;
+        var hasNested = document.RootElement.ValueKind == JsonValueKind.Object &&
+            document.RootElement.TryGetProperty("Commands", out nested);
+        return hasNested
+            ? (nested.Deserialize<Dictionary<string, CommandDefinitionOptions>>(options)
+                ?? throw new ArgumentException("Commands JSON section is invalid."))
+            : (JsonSerializer.Deserialize<Dictionary<string, CommandDefinitionOptions>>(json, options)
+                ?? throw new ArgumentException("Commands JSON is invalid."));
     }
 
     private static IReadOnlyDictionary<string, CommandDefinitionDto> ConvertCommands(
@@ -90,10 +75,9 @@ public sealed class GameServerOptions
         var converted = new Dictionary<string, CommandDefinitionDto>(StringComparer.Ordinal);
         foreach (var (name, def) in raw)
         {
-            if (def is null)
-                throw new ArgumentException($"Command '{name}' definition cannot be null.");
+            Guard.Require(def is not null, () => new ArgumentException($"Command '{name}' definition cannot be null."));
 
-            var args = def.Arguments?.ToDictionary(
+            var args = def!.Arguments?.ToDictionary(
                 pair => pair.Key,
                 pair => new CommandArgumentSpecDto(
                     pair.Value.Type,
@@ -112,20 +96,20 @@ public sealed class GameServerOptions
 
     public void Validate()
     {
-        if (LateCommandCapacity <= 0) throw new ArgumentException("LateCommandCapacity must be positive.");
+        Guard.Reject(LateCommandCapacity <= 0, () => new ArgumentException("LateCommandCapacity must be positive."));
 
         ArgumentException.ThrowIfNullOrWhiteSpace(ServerId);
-        if (WorkerCount <= 0 || ExecutorsPerWorker <= 0 || QueueCapacity <= 0 || QuantumMilliseconds <= 0)
-            throw new ArgumentException("WorkerCount, ExecutorsPerWorker, QueueCapacity and QuantumMilliseconds must be positive.");
-        if (MaxResultConnections <= 0 || ResultCapacity <= 0 || ResultSendTimeoutMilliseconds <= 0)
-            throw new ArgumentException("Result connection, capacity and timeout limits must be positive.");
-        if (Games is null || (!AllowEmptyGames && Games.Count == 0) || Games.Any(game => game is null ||
+        Guard.Reject(WorkerCount <= 0 || ExecutorsPerWorker <= 0 || QueueCapacity <= 0 || QuantumMilliseconds <= 0,
+            () => new ArgumentException("WorkerCount, ExecutorsPerWorker, QueueCapacity and QuantumMilliseconds must be positive."));
+        Guard.Reject(MaxResultConnections <= 0 || ResultCapacity <= 0 || ResultSendTimeoutMilliseconds <= 0,
+            () => new ArgumentException("Result connection, capacity and timeout limits must be positive."));
+        Guard.Reject(Games is null || (!AllowEmptyGames && Games.Count == 0) || Games.Any(game => game is null ||
             string.IsNullOrWhiteSpace(game.Id) || game.Generation < 0) ||
-            Games.Select(game => game.Id).Distinct(StringComparer.Ordinal).Count() != Games.Count)
-            throw new ArgumentException("Configure games with unique IDs and non-negative generations.");
-        foreach (var game in Games)
+            Games.Select(game => game.Id).Distinct(StringComparer.Ordinal).Count() != Games.Count,
+            () => new ArgumentException("Configure games with unique IDs and non-negative generations."));
+        foreach (var game in Games!)
         {
-            if (game.Objects is null || game.Objects.Any(item => item is null ||
+            Guard.Reject(game.Objects is null || game.Objects.Any(item => item is null ||
                 string.IsNullOrWhiteSpace(item.Id) || item.Position is null || item.Velocity is null ||
                 (item.Speed is { } speed && (!double.IsFinite(speed) || speed < 0)) ||
                 item.Position.Length == 0 || item.Position.Length != item.Velocity.Length ||
@@ -133,17 +117,16 @@ public sealed class GameServerOptions
                 (item.AngleVelocity is not null && (item.AngleVelocity.Length != 2 || item.AngleVelocity[1] != (item.Direction?[1] ?? 360))) ||
                 item.FuelLevel < 0 || item.FuelConsumption < 0 ||
                 item.MaxHealth is <= 0 || item.Health is < 0 ||
-                (item.Health is { } h && h > (item.MaxHealth ?? SpaceBattle.Lib.Ship.DefaultHealth))) ||
-                game.Objects.Select(item => item.Id).Distinct(StringComparer.Ordinal).Count() != game.Objects.Count)
-                throw new ArgumentException($"Game '{game.Id}' needs unique objects with valid vectors, angles and fuel.");
+                (item.Health is { } h && h > (item.MaxHealth ?? Ship.DefaultHealth))) ||
+                game.Objects.Select(item => item.Id).Distinct(StringComparer.Ordinal).Count() != game.Objects.Count,
+                () => new ArgumentException($"Game '{game.Id}' needs unique objects with valid vectors, angles and fuel."));
         }
 
         var rules = LoadRules();
         var commands = LoadCommands();
         var errors = new List<string>();
         GameRulePolicyCatalog.Validate(rules, commands, errors);
-        if (errors.Count > 0)
-            throw new ArgumentException(string.Join(" ", errors));
+        Guard.Require(errors.Count == 0, () => new ArgumentException(string.Join(" ", errors)));
     }
 }
 

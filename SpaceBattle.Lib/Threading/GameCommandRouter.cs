@@ -29,13 +29,10 @@ public sealed class GameCommandRouter
         ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
         ArgumentNullException.ThrowIfNull(command);
 
-        if (!_routes.TryGetValue(gameId, out var inbox))
-        {
-            return CommandRoutingResult.GameNotFound;
-        }
-
-        return inbox.TryEnqueue(new GameCommandMessage(gameId, command))
-            ? CommandRoutingResult.Accepted
-            : CommandRoutingResult.QueueFull;
+        return _routes.TryGetValue(gameId, out var inbox)
+            ? (inbox.TryEnqueue(new GameCommandMessage(gameId, command))
+                ? CommandRoutingResult.Accepted
+                : CommandRoutingResult.QueueFull)
+            : CommandRoutingResult.GameNotFound;
     }
 }

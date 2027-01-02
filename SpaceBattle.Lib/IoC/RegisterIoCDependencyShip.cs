@@ -129,8 +129,7 @@ public class RegisterIoCDependencyShip : ICommand
         var delta = ResolveIntArg(args, "delta", 1);
         return new TransactionalVelocityCommand(ship, TryResolveTransactionManager(), state, s =>
         {
-            if (s.Velocity.Size != 2)
-                throw new ArgumentException("Speed change requires a 2D velocity.");
+            Guard.Require(s.Velocity.Size == 2, () => new ArgumentException("Speed change requires a 2D velocity."));
 
             var nextSpeed = Math.Max(0, s.Speed + (double)sign * delta);
             var heading = s.Speed == 0 || s.Velocity == ShipHeadingMath.AlongHeading(s, s.Angle)
@@ -164,20 +163,16 @@ public class RegisterIoCDependencyShip : ICommand
     private static Func<Ship, Angle> ResolveRotationDelta(object[] args, int sign) =>
         ship => new Angle([sign * ship.AngleVelocity.Degrees, ship.AngleVelocity.Denominator]);
 
-    private static Func<Ship, Angle> ResolveTurnDelta(object[] args, int sign)
-    {
-        if (TryResolveIntArg(args, "degrees") is not { } degrees)
-            return ResolveRotationDelta(args, sign);
-
-        return ship =>
-        {
-            var scale = ship.Angle.Denominator;
-            var scaled = (long)(degrees % 360) * scale;
-            if (scaled % 360 != 0)
-                throw new CommandException($"Cannot turn {degrees} degrees on a {scale}-step scale.");
-            return new Angle([sign * (int)(scaled / 360), scale]);
-        };
-    }
+    private static Func<Ship, Angle> ResolveTurnDelta(object[] args, int sign) =>
+        TryResolveIntArg(args, "degrees") is { } degrees
+            ? ship =>
+            {
+                var scale = ship.Angle.Denominator;
+                var scaled = (long)(degrees % 360) * scale;
+                Guard.Require(scaled % 360 == 0, () => new CommandException($"Cannot turn {degrees} degrees on a {scale}-step scale."));
+                return new Angle([sign * (int)(scaled / 360), scale]);
+            }
+    : ResolveRotationDelta(args, sign);
 
     private static int? TryResolveIntArg(object[] args, string key) =>
         args.Length > 1 && args[1] is IReadOnlyDictionary<string, object> dict && dict.TryGetValue(key, out var raw)
@@ -229,17 +224,15 @@ public class RegisterIoCDependencyShip : ICommand
             {
                 var nextAngle = ship.Angle + delta;
                 var velocity = velocityForHeading?.Invoke(ship, nextAngle);
-                if (velocity is not null)
+                Guard.When(velocity is not null, () =>
                 {
-                    if (velocity.Size != ship.Position.Size)
-                        throw new ArgumentException("Incompatible velocity dimensions.");
+                    Guard.Require(velocity!.Size == ship.Position.Size, () => new ArgumentException("Incompatible velocity dimensions."));
                     transactions.SetProperty("Velocity", velocity);
-                }
+                });
                 transactions.SetProperty("Angle", nextAngle);
                 transactions.Commit();
                 ship.Angle = nextAngle;
-                if (velocity is not null)
-                    ship.SetMotion(velocity, ship.Speed);
+                Guard.When(velocity is not null, () => ship.SetMotion(velocity!, ship.Speed));
             }
             catch
             {
@@ -263,8 +256,7 @@ public class RegisterIoCDependencyShip : ICommand
             try
             {
                 var (updated, speed) = nextVelocity(ship);
-                if (updated.Size != ship.Position.Size)
-                    throw new ArgumentException("Incompatible velocity dimensions.");
+                Guard.Require(updated.Size == ship.Position.Size, () => new ArgumentException("Incompatible velocity dimensions."));
 
                 transactions.SetProperty("Velocity", updated);
                 transactions.SetProperty("Speed", speed);
@@ -287,8 +279,7 @@ public class RegisterIoCDependencyShip : ICommand
     {
         public void Execute()
         {
-            if (amount <= 0)
-                throw new ArgumentOutOfRangeException(nameof(amount), "Refuel amount must be positive.");
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(amount);
 
             var target = state ?? new Dictionary<string, object>(StringComparer.Ordinal);
             target["FuelLevel"] = ship.FuelLevel;
@@ -316,8 +307,7 @@ public class RegisterIoCDependencyShip : ICommand
     {
         public void Execute()
         {
-            if (damage <= 0 || range <= 0)
-                throw new ArgumentOutOfRangeException(nameof(damage), "Fire damage and range must be positive.");
+            Guard.Require(damage > 0 && range > 0, () => new ArgumentOutOfRangeException(nameof(damage), "Fire damage and range must be positive."));
 
             var objects = TryResolveGameObjects();
             var candidates = objects?.Values
@@ -332,29 +322,31 @@ public class RegisterIoCDependencyShip : ICommand
                 ? dict
                 : null;
 
-            if (hitTarget is not null)
-            {
-                var txTarget = hitState ?? new Dictionary<string, object>(StringComparer.Ordinal);
-                txTarget["Health"] = hitTarget.Health;
-                transactions.BeginTransaction(txTarget);
-                try
-                {
-                    var nextHealth = Math.Max(0, hitTarget.Health - damage);
-                    transactions.SetProperty("Health", nextHealth);
-                    transactions.Commit();
-                    hitTarget.Health = nextHealth;
-                }
-                catch
-                {
-                    transactions.Rollback();
-                    throw;
-                }
-            }
+            Guard.When(hitTarget is not null, () => ApplyDamage(hitTarget!, hitState, damage));
 
             var from = shooter.Position.Size >= 2
                 ? new[] { shooter.Position[0], shooter.Position[1] }
                 : Array.Empty<int>();
             TryNotifyShot(shooter, from, endpoint, hitTarget, damage);
+        }
+
+        private void ApplyDamage(Ship target, IDictionary<string, object>? hitState, int hitDamage)
+        {
+            var txTarget = hitState ?? new Dictionary<string, object>(StringComparer.Ordinal);
+            txTarget["Health"] = target.Health;
+            transactions.BeginTransaction(txTarget);
+            try
+            {
+                var nextHealth = Math.Max(0, target.Health - hitDamage);
+                transactions.SetProperty("Health", nextHealth);
+                transactions.Commit();
+                target.Health = nextHealth;
+            }
+            catch
+            {
+                transactions.Rollback();
+                throw;
+            }
         }
 
         private static IReadOnlyDictionary<string, IDictionary<string, object>>? TryResolveGameObjects()

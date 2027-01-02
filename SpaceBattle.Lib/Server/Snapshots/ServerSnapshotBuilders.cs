@@ -25,52 +25,37 @@ public static class ServerSnapshotReader
 
         foreach (var game in snapshot.Games ?? Array.Empty<GameSnapshotDto>())
         {
-            if (game is null)
-            {
-                throw new ArgumentException("Снимок игры не может быть null.", nameof(snapshot));
-            }
+            Guard.Require(game is not null, () => new ArgumentException("Снимок игры не может быть null.", nameof(snapshot)));
 
-            var workerId = routes.TryGetValue(game.GameId ?? string.Empty, out var routeWorker)
+            var workerId = routes.TryGetValue(game!.GameId ?? string.Empty, out var routeWorker)
                 ? routeWorker
                 : string.Empty;
 
             builder.BeginGame(game.GameId ?? string.Empty, game.Generation, workerId);
 
-            if (game.State.ValueKind != JsonValueKind.Object)
-            {
-                throw new ArgumentException($"Состояние игры '{game.GameId}' должно быть JSON-объектом.", nameof(snapshot));
-            }
+            Guard.Require(game.State.ValueKind == JsonValueKind.Object,
+                () => new ArgumentException($"Состояние игры '{game.GameId}' должно быть JSON-объектом.", nameof(snapshot)));
 
             var state = game.State.Deserialize<GameStateSnapshotDto>(JsonOptions)
                 ?? throw new ArgumentException($"Не удалось прочитать состояние игры '{game.GameId}'.", nameof(snapshot));
 
             foreach (var obj in state.Objects ?? Array.Empty<GameObjectSnapshotDto>())
             {
-                if (obj is null)
-                {
-                    throw new ArgumentException($"Игровой объект в '{game.GameId}' не может быть null.", nameof(snapshot));
-                }
-
-                builder.AddObject(obj with { Id = obj.Id ?? "", Position = obj.Position ?? [], Velocity = obj.Velocity ?? [] });
+                Guard.Require(obj is not null, () => new ArgumentException($"Игровой объект в '{game.GameId}' не может быть null.", nameof(snapshot)));
+                builder.AddObject(obj! with { Id = obj.Id ?? "", Position = obj.Position ?? [], Velocity = obj.Velocity ?? [] });
             }
 
             foreach (var pending in state.PendingCommands ?? Array.Empty<CommandRequestDto>())
             {
-                if (pending is null)
-                {
-                    throw new ArgumentException($"Отложенная команда в '{game.GameId}' не может быть null.", nameof(snapshot));
-                }
-
-                builder.AddPendingCommand(pending);
+                Guard.Require(pending is not null, () => new ArgumentException($"Отложенная команда в '{game.GameId}' не может быть null.", nameof(snapshot)));
+                builder.AddPendingCommand(pending!);
             }
 
-            if (builder is IServerGamePolicyBuilder policyBuilder)
-            {
-                policyBuilder.ConfigureGamePolicy(state.Rules, state.Commands);
-            }
+            Guard.When(builder is IServerGamePolicyBuilder,
+                () => ((IServerGamePolicyBuilder)builder).ConfigureGamePolicy(state.Rules, state.Commands));
 
-            if (game.Session is not null && builder is IGameSessionSnapshotBuilder sessions)
-                sessions.ConfigureSession(game.Session);
+            Guard.When(game.Session is not null && builder is IGameSessionSnapshotBuilder,
+                () => ((IGameSessionSnapshotBuilder)builder).ConfigureSession(game.Session!));
             builder.EndGame();
         }
 
@@ -106,11 +91,8 @@ public sealed class MacroSnapshotBuilder(params IServerSnapshotBuilder[] builder
         GameRulesSnapshotDto? rules,
         IReadOnlyDictionary<string, CommandDefinitionDto>? commands)
     {
-        foreach (var builder in _builders)
-        {
-            if (builder is IServerGamePolicyBuilder policyBuilder)
-                policyBuilder.ConfigureGamePolicy(rules, commands);
-        }
+        foreach (var policyBuilder in _builders.OfType<IServerGamePolicyBuilder>())
+            policyBuilder.ConfigureGamePolicy(rules, commands);
     }
 
     public void ConfigureSession(GameSessionSnapshotDto session)
@@ -155,17 +137,15 @@ public sealed class ServerSnapshotValidatorBuilder : IGameSessionSnapshotBuilder
         _serverStarted = true;
         _serverEnded = false;
 
-        if (formatVersion != ServerSnapshotReader.SupportedFormatVersion)
-            _errors.Add($"Unsupported FormatVersion: {formatVersion}.");
-        if (generation < 0)
-            _errors.Add("Server Generation must be non-negative.");
+        Guard.When(formatVersion != ServerSnapshotReader.SupportedFormatVersion,
+            () => _errors.Add($"Unsupported FormatVersion: {formatVersion}."));
+        Guard.When(generation < 0, () => _errors.Add("Server Generation must be non-negative."));
     }
 
     public void BeginGame(string gameId, long generation, string workerId)
     {
         EnsureServerOpen();
-        if (_currentGameId is not null)
-            _errors.Add($"Previous game '{_currentGameId}' was not closed.");
+        Guard.When(_currentGameId is not null, () => _errors.Add($"Previous game '{_currentGameId}' was not closed."));
 
         _currentGameId = gameId;
         _currentGameGeneration = generation;
@@ -174,15 +154,12 @@ public sealed class ServerSnapshotValidatorBuilder : IGameSessionSnapshotBuilder
         _currentRules = null;
         _currentCommands = null;
 
-        if (string.IsNullOrWhiteSpace(gameId))
-            _errors.Add("GameId is required.");
-        else if (!_gameIds.Add(gameId))
-            _errors.Add($"Duplicate GameId '{gameId}'.");
+        var blankGameId = string.IsNullOrWhiteSpace(gameId);
+        Guard.When(blankGameId, () => _errors.Add("GameId is required."));
+        Guard.When(!blankGameId && !_gameIds.Add(gameId), () => _errors.Add($"Duplicate GameId '{gameId}'."));
 
-        if (generation < 0)
-            _errors.Add($"Game '{gameId}' Generation must be non-negative.");
-        if (string.IsNullOrWhiteSpace(workerId))
-            _errors.Add($"Game '{gameId}' route workerId is required.");
+        Guard.When(generation < 0, () => _errors.Add($"Game '{gameId}' Generation must be non-negative."));
+        Guard.When(string.IsNullOrWhiteSpace(workerId), () => _errors.Add($"Game '{gameId}' route workerId is required."));
     }
 
     public void AddObject(GameObjectSnapshotDto item)
@@ -196,42 +173,37 @@ public sealed class ServerSnapshotValidatorBuilder : IGameSessionSnapshotBuilder
         var objectId = item.Id;
         var position = item.Position;
         var velocity = item.Velocity;
-        if (item.AngleDenominator <= 0)
-            _errors.Add($"Object '{objectId}' has an invalid angle denominator.");
-        if (item.Speed is { } speed && (!double.IsFinite(speed) || speed < 0))
-            _errors.Add($"Object '{objectId}' has invalid speed.");
-        if (item.FuelLevel < 0 || item.FuelConsumption < 0)
-            _errors.Add($"Object '{objectId}' has invalid fuel.");
-        if (item.MaxHealth is <= 0 || item.Health is < 0 ||
-            (item.Health is { } h && h > (item.MaxHealth ?? Ship.DefaultHealth)))
-            _errors.Add($"Object '{objectId}' has invalid health.");
-        if (string.IsNullOrWhiteSpace(objectId))
-            _errors.Add($"Object Id in game '{_currentGameId}' is required.");
-        else if (!ids.Add(objectId))
-            _errors.Add($"Duplicate Object Id '{objectId}' in game '{_currentGameId}'.");
+        Guard.When(item.AngleDenominator <= 0, () => _errors.Add($"Object '{objectId}' has an invalid angle denominator."));
+        Guard.When(item.Speed is { } speed && (!double.IsFinite(speed) || speed < 0),
+            () => _errors.Add($"Object '{objectId}' has invalid speed."));
+        Guard.When(item.FuelLevel < 0 || item.FuelConsumption < 0, () => _errors.Add($"Object '{objectId}' has invalid fuel."));
+        Guard.When(item.MaxHealth is <= 0 || item.Health is < 0 ||
+            (item.Health is { } h && h > (item.MaxHealth ?? Ship.DefaultHealth)),
+            () => _errors.Add($"Object '{objectId}' has invalid health."));
 
-        if (position is null || velocity is null || position.Length == 0 || position.Length != velocity.Length)
-            _errors.Add($"Object '{objectId}' in game '{_currentGameId}' has invalid Position/Velocity dimensions.");
+        var blankId = string.IsNullOrWhiteSpace(objectId);
+        Guard.When(blankId, () => _errors.Add($"Object Id in game '{_currentGameId}' is required."));
+        Guard.When(!blankId && !ids.Add(objectId), () => _errors.Add($"Duplicate Object Id '{objectId}' in game '{_currentGameId}'."));
+
+        Guard.When(position is null || velocity is null || position.Length == 0 || position.Length != velocity.Length,
+            () => _errors.Add($"Object '{objectId}' in game '{_currentGameId}' has invalid Position/Velocity dimensions."));
     }
 
     public void AddPendingCommand(CommandRequestDto command)
     {
         EnsureGameOpen();
-        if (command is null)
+        Guard.When(command is null, () => _errors.Add($"Pending command in game '{_currentGameId}' is null."));
+        Guard.When(command is not null, () =>
         {
-            _errors.Add($"Pending command in game '{_currentGameId}' is null.");
-            return;
-        }
+            var error = _commandValidator.Validate(command!);
+            Guard.When(error is not null, () => _errors.Add($"Pending command in game '{_currentGameId}': {error}"));
+            Guard.When(!string.Equals(command!.GameId, _currentGameId, StringComparison.Ordinal),
+                () => _errors.Add($"Pending command GameId '{command.GameId}' does not match '{_currentGameId}'."));
+            Guard.When(command.Generation > _currentGameGeneration,
+                () => _errors.Add($"Pending command Generation {command.Generation} exceeds game generation {_currentGameGeneration}."));
 
-        var error = _commandValidator.Validate(command);
-        if (error is not null)
-            _errors.Add($"Pending command in game '{_currentGameId}': {error}");
-        if (!string.Equals(command.GameId, _currentGameId, StringComparison.Ordinal))
-            _errors.Add($"Pending command GameId '{command.GameId}' does not match '{_currentGameId}'.");
-        if (command.Generation > _currentGameGeneration)
-            _errors.Add($"Pending command Generation {command.Generation} exceeds game generation {_currentGameGeneration}.");
-
-        _pendingCommands.Add(command);
+            _pendingCommands.Add(command);
+        });
     }
 
     public void ConfigureGamePolicy(
@@ -247,31 +219,33 @@ public sealed class ServerSnapshotValidatorBuilder : IGameSessionSnapshotBuilder
     public void ConfigureSession(GameSessionSnapshotDto session)
     {
         EnsureGameOpen();
+        var missingInitial = session.InitialObjects is null || session.InitialObjects.Any(item => item is null);
+        Guard.When(missingInitial, () => _errors.Add("Missing initial game objects."));
+        Guard.When(!missingInitial, () => ValidatePopulatedSession(session));
+    }
+
+    private void ValidatePopulatedSession(GameSessionSnapshotDto session)
+    {
         var initial = new HashSet<string>(StringComparer.Ordinal);
-        if (session.InitialObjects is null || session.InitialObjects.Any(item => item is null))
-        {
-            _errors.Add("Missing initial game objects.");
-            return;
-        }
-        foreach (var item in session.InitialObjects) ValidateObject(item, initial);
-        if (!initial.SetEquals(_objectIds)) _errors.Add("Initial and current ship IDs differ.");
+        foreach (var item in session.InitialObjects!) ValidateObject(item, initial);
+        Guard.When(!initial.SetEquals(_objectIds), () => _errors.Add("Initial and current ship IDs differ."));
 
-        if (session.Mode is not { Name: "realtime" or "programmed" or "finished", Opponent: "manual" or "bot" })
-        {
-            _errors.Add("Invalid saved game mode.");
-            return;
-        }
-        if (session.Mode.Name != "finished")
-        {
-            if (session.Outcome is not null) _errors.Add("An active game cannot have an outcome.");
-            return;
-        }
+        var validMode = session.Mode is { Name: "realtime" or "programmed" or "finished", Opponent: "manual" or "bot" };
+        Guard.When(!validMode, () => _errors.Add("Invalid saved game mode."));
+        Guard.When(validMode, () => ValidateSessionPhase(session));
+    }
 
-        if (_pendingCommands.Count != 0) _errors.Add("A finished game cannot have pending commands.");
-        var result = session.Outcome;
-        if (result is null || result.FinishedAt == default || string.IsNullOrWhiteSpace(result.Reason) ||
-            !ValidParticipants(result))
-            _errors.Add("Invalid finished game outcome.");
+    private void ValidateSessionPhase(GameSessionSnapshotDto session)
+    {
+        var isFinished = session.Mode.Name == "finished";
+        Guard.When(!isFinished && session.Outcome is not null, () => _errors.Add("An active game cannot have an outcome."));
+        Guard.When(isFinished, () =>
+        {
+            Guard.When(_pendingCommands.Count != 0, () => _errors.Add("A finished game cannot have pending commands."));
+            var result = session.Outcome;
+            Guard.When(result is null || result.FinishedAt == default || string.IsNullOrWhiteSpace(result.Reason) ||
+                !ValidParticipants(result), () => _errors.Add("Invalid finished game outcome."));
+        });
     }
 
     private bool ValidParticipants(GameOutcomeDto result) => result.Status switch
@@ -286,63 +260,61 @@ public sealed class ServerSnapshotValidatorBuilder : IGameSessionSnapshotBuilder
     public void EndGame()
     {
         EnsureGameOpen();
-        if (_currentCommands is not null)
-        {
-            IReadOnlyDictionary<string, CommandDefinitionDto> effectiveCommands;
-            try
-            {
-                effectiveCommands = _currentRules is null
-                    ? _currentCommands
-                    : GameRulePolicyCatalog.ResolveEffectiveCommands(_currentRules, _currentCommands);
-            }
-            catch (ArgumentException error)
-            {
-                _errors.Add(error.Message);
-                effectiveCommands = new Dictionary<string, CommandDefinitionDto>(StringComparer.Ordinal);
-            }
-
-            foreach (var pending in _pendingCommands)
-            {
-                if (!effectiveCommands.TryGetValue(pending.Command, out var def))
-                {
-                    _errors.Add($"Pending command '{pending.Command}' is not allowed in game '{_currentGameId}'.");
-                    continue;
-                }
-
-                try
-                {
-                    CommandArgumentBinder.Bind(def, pending.Arguments, _objectIds);
-                }
-                catch (InvalidOperationException)
-                {
-                    _errors.Add($"Pending command '{pending.Command}' in game '{_currentGameId}' has invalid arguments.");
-                }
-            }
-        }
+        Guard.When(_currentCommands is not null, ValidatePendingCommands);
         _currentGameId = null;
+    }
+
+    private void ValidatePendingCommands()
+    {
+        IReadOnlyDictionary<string, CommandDefinitionDto> effectiveCommands;
+        try
+        {
+            effectiveCommands = _currentRules is null
+                ? _currentCommands!
+                : GameRulePolicyCatalog.ResolveEffectiveCommands(_currentRules, _currentCommands!);
+        }
+        catch (ArgumentException error)
+        {
+            _errors.Add(error.Message);
+            effectiveCommands = new Dictionary<string, CommandDefinitionDto>(StringComparer.Ordinal);
+        }
+
+        foreach (var pending in _pendingCommands)
+        {
+            var allowed = effectiveCommands.TryGetValue(pending.Command, out var def);
+            Guard.When(!allowed, () =>
+                _errors.Add($"Pending command '{pending.Command}' is not allowed in game '{_currentGameId}'."));
+            Guard.When(allowed, () => ValidatePendingArguments(pending, def!));
+        }
+    }
+
+    private void ValidatePendingArguments(CommandRequestDto pending, CommandDefinitionDto def)
+    {
+        try
+        {
+            CommandArgumentBinder.Bind(def, pending.Arguments, _objectIds);
+        }
+        catch (InvalidOperationException)
+        {
+            _errors.Add($"Pending command '{pending.Command}' in game '{_currentGameId}' has invalid arguments.");
+        }
     }
 
     public void EndServer()
     {
         EnsureServerOpen();
-        if (_currentGameId is not null)
-            _errors.Add($"Game '{_currentGameId}' was not closed before EndServer.");
-        if (_gameIds.Count == 0)
-            _errors.Add("Snapshot must contain at least one game.");
+        Guard.When(_currentGameId is not null, () => _errors.Add($"Game '{_currentGameId}' was not closed before EndServer."));
+        Guard.When(_gameIds.Count == 0, () => _errors.Add("Snapshot must contain at least one game."));
         _serverEnded = true;
     }
 
-    private void EnsureServerOpen()
-    {
-        if (!_serverStarted || _serverEnded)
-            _errors.Add("Server block is not active.");
-    }
+    private void EnsureServerOpen() =>
+        Guard.When(!_serverStarted || _serverEnded, () => _errors.Add("Server block is not active."));
 
     private void EnsureGameOpen()
     {
         EnsureServerOpen();
-        if (_currentGameId is null)
-            _errors.Add("Game block is not active.");
+        Guard.When(_currentGameId is null, () => _errors.Add("Game block is not active."));
     }
 }
 
@@ -377,8 +349,7 @@ public sealed class ServerSnapshotDocumentBuilder : IGameSessionSnapshotBuilder
 
     public void BeginGame(string gameId, long generation, string workerId)
     {
-        if (string.IsNullOrWhiteSpace(gameId))
-            throw new ArgumentException("GameId is required.", nameof(gameId));
+        Guard.Reject(string.IsNullOrWhiteSpace(gameId), () => new ArgumentException("GameId is required.", nameof(gameId)));
 
         _currentGameId = gameId;
         _currentGameGeneration = generation;
@@ -394,27 +365,24 @@ public sealed class ServerSnapshotDocumentBuilder : IGameSessionSnapshotBuilder
     {
         ArgumentNullException.ThrowIfNull(item.Position);
         ArgumentNullException.ThrowIfNull(item.Velocity);
-        if (_currentObjects is null)
-            throw new InvalidOperationException("Call BeginGame before AddObject.");
+        Guard.Require(_currentObjects is not null, () => new InvalidOperationException("Call BeginGame before AddObject."));
 
-        _currentObjects.Add(item with { Position = [.. item.Position], Velocity = [.. item.Velocity] });
+        _currentObjects!.Add(item with { Position = [.. item.Position], Velocity = [.. item.Velocity] });
     }
 
     public void AddPendingCommand(CommandRequestDto command)
     {
         ArgumentNullException.ThrowIfNull(command);
-        if (_currentPending is null)
-            throw new InvalidOperationException("Call BeginGame before AddPendingCommand.");
+        Guard.Require(_currentPending is not null, () => new InvalidOperationException("Call BeginGame before AddPendingCommand."));
 
-        _currentPending.Add(command);
+        _currentPending!.Add(command);
     }
 
     public void ConfigureGamePolicy(
         GameRulesSnapshotDto? rules,
         IReadOnlyDictionary<string, CommandDefinitionDto>? commands)
     {
-        if (_currentGameId is null)
-            throw new InvalidOperationException("Call BeginGame before ConfigureGamePolicy.");
+        Guard.Require(_currentGameId is not null, () => new InvalidOperationException("Call BeginGame before ConfigureGamePolicy."));
 
         _currentRules = rules;
         _currentCommands = commands;
@@ -422,18 +390,18 @@ public sealed class ServerSnapshotDocumentBuilder : IGameSessionSnapshotBuilder
 
     public void ConfigureSession(GameSessionSnapshotDto session)
     {
-        if (_currentGameId is null) throw new InvalidOperationException("No active game.");
+        Guard.Require(_currentGameId is not null, () => new InvalidOperationException("No active game."));
         _session = session;
     }
 
     public void EndGame()
     {
-        if (_currentGameId is null || _currentObjects is null || _currentPending is null)
-            throw new InvalidOperationException("No active game to close.");
+        Guard.Require(_currentGameId is not null && _currentObjects is not null && _currentPending is not null,
+            () => new InvalidOperationException("No active game to close."));
 
-        var state = new GameStateSnapshotDto(_currentObjects, _currentPending, _currentRules, _currentCommands);
+        var state = new GameStateSnapshotDto(_currentObjects!, _currentPending!, _currentRules, _currentCommands);
         var stateJson = JsonSerializer.SerializeToElement(state, JsonOptions);
-        _games.Add(new GameSnapshotDto(_currentGameId, _currentGameGeneration, stateJson) { Session = _session });
+        _games.Add(new GameSnapshotDto(_currentGameId!, _currentGameGeneration, stateJson) { Session = _session });
         _currentGameId = null;
         _currentObjects = null;
         _currentPending = null;
@@ -443,16 +411,14 @@ public sealed class ServerSnapshotDocumentBuilder : IGameSessionSnapshotBuilder
 
     public void EndServer()
     {
-        if (_currentGameId is not null)
-            throw new InvalidOperationException("Close the active game before EndServer.");
+        Guard.Reject(_currentGameId is not null, () => new InvalidOperationException("Close the active game before EndServer."));
 
         _completed = true;
     }
 
     public ServerSnapshotDto Build()
     {
-        if (!_completed)
-            throw new InvalidOperationException("Snapshot build is not completed.");
+        Guard.Require(_completed, () => new InvalidOperationException("Snapshot build is not completed."));
 
         return new ServerSnapshotDto(_formatVersion, _generation, _games.ToArray(), new Dictionary<string, string>(_routes, StringComparer.Ordinal));
     }
@@ -531,27 +497,27 @@ public sealed class RestoredServerBuilder : IGameSessionSnapshotBuilder
         IReadOnlyDictionary<string, CommandDefinitionDto>? commands)
     {
         _validator.ConfigureGamePolicy(rules, commands);
-        if (_current is not null)
+        Guard.When(_current is not null, () =>
         {
-            _current.Rules = rules;
+            _current!.Rules = rules;
             _current.Commands = commands;
-        }
+        });
     }
 
     public void ConfigureSession(GameSessionSnapshotDto session)
     {
         _validator.ConfigureSession(session);
-        if (_current is not null) _current.Session = session;
+        Guard.When(_current is not null, () => _current!.Session = session);
     }
 
     public void EndGame()
     {
         _validator.EndGame();
-        if (_current is not null)
+        Guard.When(_current is not null, () =>
         {
-            _pendingGames.Add(_current);
+            _pendingGames.Add(_current!);
             _current = null;
-        }
+        });
     }
 
     public void EndServer()
@@ -562,13 +528,10 @@ public sealed class RestoredServerBuilder : IGameSessionSnapshotBuilder
 
     public RestoredServerState Build()
     {
-        if (!_completed || !_validator.IsValid)
-        {
-            var reason = _validator.Errors.Count > 0
+        Guard.Require(_completed && _validator.IsValid, () =>
+            new InvalidOperationException(_validator.Errors.Count > 0
                 ? string.Join(" ", _validator.Errors)
-                : "Snapshot build is incomplete.";
-            throw new InvalidOperationException(reason);
-        }
+                : "Snapshot build is incomplete."));
 
         var games = new Dictionary<string, RestoredGame>(StringComparer.Ordinal);
         var routes = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -590,10 +553,10 @@ public sealed class RestoredServerBuilder : IGameSessionSnapshotBuilder
                 ).Execute();
             }));
 
-            if (_configureGamePolicy is not null)
-                _configureGamePolicy.Invoke(entry.GameId, scope, objects, entry.Rules, entry.Commands);
-            else
-                _configureGame?.Invoke(entry.GameId, scope, objects);
+            Action applyPolicy = _configureGamePolicy is not null
+                ? () => _configureGamePolicy.Invoke(entry.GameId, scope, objects, entry.Rules, entry.Commands)
+                : () => _configureGame?.Invoke(entry.GameId, scope, objects);
+            applyPolicy();
 
             var scheduled = new ScheduledGame(
                 _quantum,

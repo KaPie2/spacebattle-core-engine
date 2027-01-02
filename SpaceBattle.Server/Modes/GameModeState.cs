@@ -65,10 +65,12 @@ public sealed class GameModeContext(
 
     public void Cancel()
     {
-        if (_cts is null) return;
-        _cts.Cancel();
-        _cts.Dispose();
-        _cts = null;
+        Guard.When(_cts is not null, () =>
+        {
+            _cts!.Cancel();
+            _cts.Dispose();
+            _cts = null;
+        });
     }
 
     public long CurrentGeneration()
@@ -97,8 +99,8 @@ public sealed class RealtimeGameModeState : IGameModeState
 
     public RealtimeGameModeState(string opponent)
     {
-        if (!OpponentStarters.ContainsKey(opponent))
-            throw new ArgumentException($"Unknown opponent '{opponent}'. Expected 'bot' or 'manual'.");
+        Guard.Require(OpponentStarters.ContainsKey(opponent),
+            () => new ArgumentException($"Unknown opponent '{opponent}'. Expected 'bot' or 'manual'."));
         Opponent = opponent.ToLowerInvariant();
     }
 
@@ -124,8 +126,8 @@ public sealed class ProgrammedGameModeState : IGameModeState
     public ProgrammedGameModeState(string opponent)
     {
         var normalized = opponent.ToLowerInvariant();
-        if (normalized is not ("bot" or "manual"))
-            throw new ArgumentException($"Unknown opponent '{opponent}'. Expected 'bot' or 'manual'.");
+        Guard.Require(normalized is "bot" or "manual",
+            () => new ArgumentException($"Unknown opponent '{opponent}'. Expected 'bot' or 'manual'."));
         Opponent = normalized;
     }
 
@@ -147,29 +149,32 @@ public sealed class ProgrammedGameModeState : IGameModeState
     public GameProgramResponseDto StartProgram(GameModeContext context, GameProgramRequestDto request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (context.Factory.ReadOutcome(context.GameId) is not null)
-            return new(false, "Игра завершена. Начните новую игру.", Array.Empty<string>());
-        if (request.Steps is null || request.Steps.Count == 0)
-            return new(false, "Добавьте хотя бы одну команду в программу ходов.", Array.Empty<string>());
-        if (request.Steps.Count > 50)
-            return new(false, "Программа не может содержать больше 50 шагов.", Array.Empty<string>());
+        var preconditionError = new (Func<bool> Failed, string Message)[]
+        {
+            (() => context.Factory.ReadOutcome(context.GameId) is not null, "Игра завершена. Начните новую игру."),
+            (() => request.Steps is null || request.Steps.Count == 0, "Добавьте хотя бы одну команду в программу ходов."),
+            (() => request.Steps!.Count > 50, "Программа не может содержать больше 50 шагов."),
+            (() => request.Generation != context.CurrentGeneration(), SubmissionReasons.StaleGeneration),
+            (() => ProgramRunning, "Программа ходов уже выполняется.")
+        }.Where(rule => rule.Failed()).Select(rule => rule.Message).FirstOrDefault();
 
-        var expectedGeneration = context.CurrentGeneration();
-        if (request.Generation != expectedGeneration)
-            return new(false, SubmissionReasons.StaleGeneration, Array.Empty<string>());
+        return Guard.Match(
+            preconditionError is not null,
+            () => new GameProgramResponseDto(false, preconditionError, Array.Empty<string>()),
+            () => AdmitAndStartProgram(context, request));
+    }
 
-        if (ProgramRunning)
-            return new(false, "Программа ходов уже выполняется.", Array.Empty<string>());
-
+    private GameProgramResponseDto AdmitAndStartProgram(GameModeContext context, GameProgramRequestDto request)
+    {
         var steps = new List<CommandRequestDto>(request.Steps.Count);
         AdmittedProgram program;
         try
         {
             foreach (var step in request.Steps)
             {
-                if (step is null || string.IsNullOrWhiteSpace(step.Command))
-                    throw new InvalidOperationException(SubmissionReasons.UnknownCommand);
-                context.Factory.ValidateCommandArguments(context.GameId, step.Command, step.Arguments);
+                Guard.Require(step is not null && !string.IsNullOrWhiteSpace(step.Command),
+                    () => new InvalidOperationException(SubmissionReasons.UnknownCommand));
+                context.Factory.ValidateCommandArguments(context.GameId, step!.Command, step.Arguments);
                 steps.Add(new(context.GameId, step.Command, step.Arguments, request.Generation,
                     Guid.NewGuid().ToString("N"), request.ResultChannelId));
             }
@@ -191,14 +196,15 @@ public sealed class ProgrammedGameModeState : IGameModeState
     {
         try
         {
-            for (var index = 0; index < count; index++)
+            Guard.When(Opponent == "bot", () => BotOpponentDriver.TryExecuteBotTurn(context, token));
+            var index = 1;
+            var running = true;
+            while (index < count && running)
             {
-                if (index > 0)
-                {
-                    await context.DelayStep(token).ConfigureAwait(false);
-                    if (context.Factory.ReadOutcome(context.GameId) is not null || !program.SubmitNext()) break;
-                }
-                if (Opponent == "bot") BotOpponentDriver.TryExecuteBotTurn(context, token);
+                await context.DelayStep(token).ConfigureAwait(false);
+                running = context.Factory.ReadOutcome(context.GameId) is null && program.SubmitNext();
+                Guard.When(running && Opponent == "bot", () => BotOpponentDriver.TryExecuteBotTurn(context, token));
+                index++;
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -229,15 +235,44 @@ public sealed class FinishedGameModeState : IGameModeState
 
 public static class BotOpponentDriver
 {
+    private sealed record BotDecisionContext(
+        GameObjectSnapshotDto Bot,
+        GameObjectSnapshotDto Player,
+        GameRulesSnapshotDto Rules,
+        IReadOnlyDictionary<string, CommandDefinitionDto> Allowed,
+        JsonElement BotArgs,
+        double Distance,
+        double Diff,
+        bool OutOfBounds);
+
+    private static readonly IReadOnlyList<Func<BotDecisionContext, (string Command, JsonElement Arguments)?>> DecisionChain =
+    [
+        ctx => ctx.Rules.BurnFuel && ctx.Bot.FuelLevel < ctx.Bot.FuelConsumption && ctx.Allowed.ContainsKey("Refuel")
+            ? ("Refuel", JsonSerializer.SerializeToElement(new { objectId = ctx.Bot.Id, amount = 10 }))
+            : null,
+        ctx => (ctx.Bot.Position.Length < 2 || ctx.Bot.Velocity.Length < 2 || ctx.Player.Position.Length < 2)
+            ? (ctx.Allowed.ContainsKey("Move") ? ("Move", ctx.BotArgs) : null)
+            : null,
+        ctx => ctx.Allowed.ContainsKey("Fire") && ctx.Distance <= 18.0 && Math.Abs(ctx.Diff) <= 22.0
+            ? ("Fire", JsonSerializer.SerializeToElement(new { objectId = ctx.Bot.Id, damage = 25, range = 18 }))
+            : null,
+        ctx => (ctx.OutOfBounds || Math.Abs(ctx.Diff) > 45.0) && ctx.Allowed.ContainsKey("TurnLeft") && ctx.Allowed.ContainsKey("TurnRight")
+            ? (ctx.Diff >= 0 ? "TurnLeft" : "TurnRight", JsonSerializer.SerializeToElement(new { objectId = ctx.Bot.Id, degrees = 45 }))
+            : null,
+        ctx => (ctx.OutOfBounds || Math.Abs(ctx.Diff) > 45.0) && ctx.Allowed.ContainsKey("Rotate")
+            ? ("Rotate", ctx.BotArgs)
+            : null,
+        ctx => ctx.Allowed.ContainsKey("Move") ? ("Move", ctx.BotArgs) : null,
+        ctx => ctx.Allowed.ContainsKey("Rotate") ? ("Rotate", ctx.BotArgs) : null
+    ];
+
     public static async Task RunLoopAsync(GameModeContext context, CancellationToken token)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(1800));
         try
         {
-            while (await timer.WaitForNextTickAsync(token))
+            while (await timer.WaitForNextTickAsync(token) && context.Factory.ReadOutcome(context.GameId) is null)
             {
-                if (context.Factory.ReadOutcome(context.GameId) is not null)
-                    break;
                 TryExecuteBotTurn(context, token);
             }
         }
@@ -250,40 +285,44 @@ public static class BotOpponentDriver
     {
         try
         {
-            if (context.Factory.ReadOutcome(context.GameId) is not null)
-                return;
-
-            var shipsJson = context.Factory.ReadShips(context.GameId);
-            var ships = shipsJson.Deserialize<GameObjectSnapshotDto[]>(new JsonSerializerOptions(JsonSerializerDefaults.Web));
-            if (ships is null || ships.Length < 2) return;
-
-            var bot = ships.FirstOrDefault(s => !string.Equals(s.Id, "ship-1", StringComparison.Ordinal)) ?? ships[1];
-            var player = ships.FirstOrDefault(s => string.Equals(s.Id, "ship-1", StringComparison.Ordinal)) ?? ships[0];
-            if ((bot.Health ?? Ship.DefaultHealth) <= 0 || (player.Health ?? Ship.DefaultHealth) <= 0)
-                return;
-
-            var rules = context.Factory.ReadRules(context.GameId);
-            var allowed = context.Factory.ReadAllowedCommands(context.GameId);
-
-            var chosen = ChooseCommand(bot, player, rules, allowed);
-            if (chosen is null) return;
-
-            lock (context.Options.GameGate)
+            Guard.When(context.Factory.ReadOutcome(context.GameId) is null, () =>
             {
-                var generation = context.CurrentGeneration();
-                if (token.IsCancellationRequested) return;
-                context.Submissions.Submit(new CommandRequestDto(
-                    context.GameId,
-                    chosen.Value.Command,
-                    chosen.Value.Arguments,
-                    generation,
-                    "bot-" + Guid.NewGuid().ToString("N")[..8]));
-            }
+                var shipsJson = context.Factory.ReadShips(context.GameId);
+                var ships = shipsJson.Deserialize<GameObjectSnapshotDto[]>(new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                Guard.When(ships is not null && ships.Length >= 2, () => SubmitBotDecision(context, ships!, token));
+            });
         }
         catch
         {
             // Ignore transient shutdown/migration state errors in bot tick.
         }
+    }
+
+    private static void SubmitBotDecision(GameModeContext context, GameObjectSnapshotDto[] ships, CancellationToken token)
+    {
+        var bot = ships.FirstOrDefault(s => !string.Equals(s.Id, "ship-1", StringComparison.Ordinal)) ?? ships[1];
+        var player = ships.FirstOrDefault(s => string.Equals(s.Id, "ship-1", StringComparison.Ordinal)) ?? ships[0];
+        var alive = (bot.Health ?? Ship.DefaultHealth) > 0 && (player.Health ?? Ship.DefaultHealth) > 0;
+        Guard.When(alive, () =>
+        {
+            var rules = context.Factory.ReadRules(context.GameId);
+            var allowed = context.Factory.ReadAllowedCommands(context.GameId);
+            var chosen = ChooseCommand(bot, player, rules, allowed);
+            Guard.When(chosen is not null, () =>
+            {
+                lock (context.Options.GameGate)
+                {
+                    var generation = context.CurrentGeneration();
+                    Guard.When(!token.IsCancellationRequested, () =>
+                        context.Submissions.Submit(new CommandRequestDto(
+                            context.GameId,
+                            chosen!.Value.Command,
+                            chosen.Value.Arguments,
+                            generation,
+                            "bot-" + Guid.NewGuid().ToString("N")[..8])));
+                }
+            });
+        });
     }
 
     private static (string Command, JsonElement Arguments)? ChooseCommand(
@@ -293,47 +332,20 @@ public static class BotOpponentDriver
         IReadOnlyDictionary<string, CommandDefinitionDto> allowed)
     {
         var botArgs = JsonSerializer.SerializeToElement(new { objectId = bot.Id });
-
-        if (rules.BurnFuel && bot.FuelLevel < bot.FuelConsumption && allowed.ContainsKey("Refuel"))
-        {
-            var refuelArgs = JsonSerializer.SerializeToElement(new { objectId = bot.Id, amount = 10 });
-            return ("Refuel", refuelArgs);
-        }
-
-        if (bot.Position.Length < 2 || bot.Velocity.Length < 2 || player.Position.Length < 2)
-            return allowed.ContainsKey("Move") ? ("Move", botArgs) : null;
-
-        var dx = player.Position[0] - bot.Position[0];
-        var dy = player.Position[1] - bot.Position[1];
+        var has2D = bot.Position.Length >= 2 && bot.Velocity.Length >= 2 && player.Position.Length >= 2;
+        var dx = has2D ? player.Position[0] - bot.Position[0] : 0;
+        var dy = has2D ? player.Position[1] - bot.Position[1] : 0;
         var distance = Math.Sqrt((double)dx * dx + (double)dy * dy);
         var headingDeg = 360.0 * bot.Direction / Math.Max(bot.AngleDenominator, 1);
         var targetDeg = Math.Atan2(dy, dx) * 180.0 / Math.PI;
         var diff = NormalizeAngleDiff(targetDeg - headingDeg);
-
-        if (allowed.ContainsKey("Fire") && distance <= 18.0 && Math.Abs(diff) <= 22.0)
-            return ("Fire", JsonSerializer.SerializeToElement(new { objectId = bot.Id, damage = 25, range = 18 }));
-
-        var nextX = bot.Position[0] + bot.Velocity[0];
-        var nextY = bot.Position[1] + bot.Velocity[1];
-
-        var outOfBounds = rules.FieldBounds is { } bounds &&
+        var nextX = has2D ? bot.Position[0] + bot.Velocity[0] : 0;
+        var nextY = has2D ? bot.Position[1] + bot.Velocity[1] : 0;
+        var outOfBounds = has2D && rules.FieldBounds is { } bounds &&
             (nextX < bounds.MinX || nextX > bounds.MaxX || nextY < bounds.MinY || nextY > bounds.MaxY);
 
-        if (outOfBounds || Math.Abs(diff) > 45.0)
-        {
-            if (allowed.ContainsKey("TurnLeft") && allowed.ContainsKey("TurnRight"))
-            {
-                var turnCmd = diff >= 0 ? "TurnLeft" : "TurnRight";
-                return (turnCmd, JsonSerializer.SerializeToElement(new { objectId = bot.Id, degrees = 45 }));
-            }
-            if (allowed.ContainsKey("Rotate"))
-                return ("Rotate", botArgs);
-        }
-
-        if (allowed.ContainsKey("Move"))
-            return ("Move", botArgs);
-
-        return allowed.ContainsKey("Rotate") ? ("Rotate", botArgs) : null;
+        var decisionContext = new BotDecisionContext(bot, player, rules, allowed, botArgs, distance, diff, outOfBounds);
+        return DecisionChain.Select(step => step(decisionContext)).FirstOrDefault(choice => choice is not null);
     }
 
     private static double NormalizeAngleDiff(double angle) =>
@@ -400,8 +412,8 @@ public sealed class GameModeRegistry
         var slot = GetOrCreateSlot(gameId);
         lock (slot.Gate)
         {
-            if (_factory.ReadOutcome(gameId) is not null)
-                throw new InvalidOperationException("Игра завершена. Начните новую игру.");
+            Guard.Reject(_factory.ReadOutcome(gameId) is not null,
+                () => new InvalidOperationException("Игра завершена. Начните новую игру."));
             slot.State.Exit(slot.Context);
             _factory.ClearCollision(gameId);
             slot.State = nextState;
@@ -419,19 +431,19 @@ public sealed class GameModeRegistry
     internal Func<GameModeViewDto> PrepareStart(string gameId, StartGameRequestDto request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (!ModeFactories.TryGetValue(request.Mode ?? string.Empty, out var createState))
-            throw new ArgumentException("Unknown mode. Expected 'realtime' or 'programmed'.");
+        var createState = ModeFactories.GetValueOrDefault(request.Mode ?? string.Empty);
+        Guard.Require(createState is not null, () => new ArgumentException("Unknown mode. Expected 'realtime' or 'programmed'."));
 
         var effectiveRules = request.Rules;
-        if (request.RulesDsl is not null)
+        Guard.When(request.RulesDsl is not null, () =>
         {
             var dslResult = _factory.ValidateRulesDsl(gameId, request.RulesDsl);
-            if (!dslResult.Valid || dslResult.Rules is null)
-                throw new ArgumentException(string.Join(" ", dslResult.Errors.Select(e => $"Строка {e.Line}: {e.Message}")));
+            Guard.Require(dslResult.Valid && dslResult.Rules is not null,
+                () => new ArgumentException(string.Join(" ", dslResult.Errors.Select(e => $"Строка {e.Line}: {e.Message}"))));
             effectiveRules = dslResult.Rules;
-        }
+        });
 
-        var nextState = createState(string.IsNullOrWhiteSpace(request.Opponent) ? "manual" : request.Opponent);
+        var nextState = createState!(string.IsNullOrWhiteSpace(request.Opponent) ? "manual" : request.Opponent);
         effectiveRules ??= _factory.ReadDefaultRules();
         _factory.ValidateStartRules(gameId, effectiveRules);
         return () =>
@@ -453,13 +465,17 @@ public sealed class GameModeRegistry
         var slot = GetOrCreateSlot(gameId);
         lock (slot.Gate)
         {
-            if (_factory.ReadOutcome(gameId) is { } outcome) return outcome;
-            slot.State.Exit(slot.Context);
-            slot.State = new FinishedGameModeState();
-            slot.State.Enter(slot.Context);
-            _factory.SetExitedOutcome(gameId);
-            return _factory.ReadOutcome(gameId)!;
+            return _factory.ReadOutcome(gameId) ?? CompleteExit(gameId, slot);
         }
+    }
+
+    private GameOutcomeDto CompleteExit(string gameId, GameSlotState slot)
+    {
+        slot.State.Exit(slot.Context);
+        slot.State = new FinishedGameModeState();
+        slot.State.Enter(slot.Context);
+        _factory.SetExitedOutcome(gameId);
+        return _factory.ReadOutcome(gameId)!;
     }
 
     public void FinishGame(string gameId)
@@ -484,9 +500,9 @@ public sealed class GameModeRegistry
 
     internal static IGameModeState CreateMode(GameModeSnapshotDto mode)
     {
-        if (!ModeFactories.TryGetValue(mode.Name ?? string.Empty, out var createState))
-            throw new ArgumentException("Unknown mode. Expected 'realtime' or 'programmed'.");
-        return createState(string.IsNullOrWhiteSpace(mode.Opponent) ? "manual" : mode.Opponent);
+        var createState = ModeFactories.GetValueOrDefault(mode.Name ?? string.Empty);
+        Guard.Require(createState is not null, () => new ArgumentException("Unknown mode. Expected 'realtime' or 'programmed'."));
+        return createState!(string.IsNullOrWhiteSpace(mode.Opponent) ? "manual" : mode.Opponent);
     }
 
     internal void Restore(string gameId, GameModeSnapshotDto mode, IHostApplicationLifetime lifetime)
@@ -499,8 +515,8 @@ public sealed class GameModeRegistry
         {
             lock (slot.Gate)
             {
-                if (ReferenceEquals(slot.State, restored) && !lifetime.ApplicationStopping.IsCancellationRequested)
-                    restored.Enter(slot.Context);
+                Guard.When(ReferenceEquals(slot.State, restored) && !lifetime.ApplicationStopping.IsCancellationRequested,
+                    () => restored.Enter(slot.Context));
             }
         });
     }
@@ -510,8 +526,7 @@ public sealed class GameModeRegistry
         var slot = GetOrCreateSlot(gameId);
         lock (slot.Gate)
         {
-            if (slot.State.ProgramRunning)
-                throw new InvalidOperationException("Wait for the current program to finish.");
+            Guard.Reject(slot.State.ProgramRunning, () => new InvalidOperationException("Wait for the current program to finish."));
             slot.State.Exit(slot.Context);
             return new(slot.State.Name, slot.State.Opponent);
         }
@@ -522,7 +537,7 @@ public sealed class GameModeRegistry
         var slot = GetOrCreateSlot(gameId);
         lock (slot.Gate)
         {
-            if (imported is not null) slot.State = imported;
+            slot.State = imported ?? slot.State;
             slot.State.Enter(slot.Context);
         }
     }

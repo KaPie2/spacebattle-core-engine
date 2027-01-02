@@ -198,8 +198,7 @@ public sealed class ConfiguredGameFactory
 
         var validationErrors = new List<string>();
         GameRulePolicyCatalog.Validate(effectiveRules, definedCommands, validationErrors);
-        if (validationErrors.Count > 0)
-            throw new ArgumentException(string.Join(" ", validationErrors));
+        Guard.Require(validationErrors.Count == 0, () => new ArgumentException(string.Join(" ", validationErrors)));
 
         var allowedCommands = GameRulePolicyCatalog.ResolveEffectiveCommands(effectiveRules, definedCommands);
         var motionPolicy = BuildMotionPolicy(effectiveRules);
@@ -208,8 +207,8 @@ public sealed class ConfiguredGameFactory
         {
             var direction = (Angle)values["Angle"];
             var rotation = (Angle)values["AngleVelocity"];
-            if (direction.Denominator <= 0 || direction.Denominator != rotation.Denominator)
-                throw new ArgumentException("Direction and angular velocity need the same positive denominator.");
+            Guard.Require(direction.Denominator > 0 && direction.Denominator == rotation.Denominator,
+                () => new ArgumentException("Direction and angular velocity need the same positive denominator."));
             var maxHealth = values.TryGetValue("MaxHealth", out var rawMax) ? (int)rawMax : Ship.DefaultHealth;
             var health = values.TryGetValue("Health", out var rawHealth) ? (int)rawHealth : maxHealth;
             values["Health"] = health;
@@ -257,24 +256,8 @@ public sealed class ConfiguredGameFactory
                     _collisions[gameId] = collision;
                     _log($"Collision detected: game={gameId}, shipA={collision.ShipA}, shipB={collision.ShipB}, position=[{FormatVector(shipA.Position)}]");
 
-                    if (_gameConfigs[gameId].EffectiveRules.CollisionDamage is { } damage && damage > 0)
-                    {
-                        shipA.Health = Math.Max(0, shipA.Health - damage);
-                        shipB.Health = Math.Max(0, shipB.Health - damage);
-                        if (objects.TryGetValue(collision.ShipA, out var dictA))
-                            dictA["Health"] = shipA.Health;
-                        if (objects.TryGetValue(collision.ShipB, out var dictB))
-                            dictB["Health"] = shipB.Health;
-
-                        Publish(gameId);
-                        _log($"Collision damage applied: game={gameId}, damage={damage}, {collision.ShipA}={shipA.Health}, {collision.ShipB}={shipB.Health}");
-                        if (shipA.Health <= 0 || shipB.Health <= 0)
-                        {
-                            var outcome = BuildCollisionOutcome(shipA, shipB);
-                            _outcomes[gameId] = outcome;
-                            OnGameFinished?.Invoke(gameId, outcome);
-                        }
-                    }
+                    var damage = _gameConfigs[gameId].EffectiveRules.CollisionDamage ?? 0;
+                    Guard.When(damage > 0, () => ApplyCollisionDamage(gameId, objects, collision, shipA, shipB, damage));
                 }))).Execute();
 
             Ioc.Resolve<App.ICommand>("IoC.Register", "Commands.ShotHandler",
@@ -295,17 +278,17 @@ public sealed class ConfiguredGameFactory
                         damage,
                         remaining,
                         DateTimeOffset.UtcNow);
-                    if (hitTarget is not null)
+                    Guard.When(hitTarget is not null, () =>
                     {
                         Publish(gameId);
                         _log($"Hit: game={gameId}, shooter={shooter.Id}, target={hitId}, damage={damage}, health={remaining}");
-                        if (hitTarget.Health <= 0)
+                        Guard.When(hitTarget!.Health <= 0, () =>
                         {
                             var outcome = BuildBattleOutcome(shooter.Id.ToString()!, hitId!);
                             _outcomes[gameId] = outcome;
                             OnGameFinished?.Invoke(gameId, outcome);
-                        }
-                    }
+                        });
+                    });
                 }))).Execute();
 
             Ioc.Resolve<App.ICommand>("IoC.Register", "Ship.MoveAndCheck",
@@ -354,9 +337,9 @@ public sealed class ConfiguredGameFactory
             Ioc.Resolve<App.ICommand>("IoC.Register", "Commands.RotateCommand",
                 (Func<object[], object>)(args => Ioc.Resolve<ICommand>("Ship.Rotate", args[0]))).Execute();
 
-            if (registerObjectLookup)
+            Guard.When(registerObjectLookup, () =>
                 Ioc.Resolve<App.ICommand>("IoC.Register", "Game.Object",
-                    (Func<object[], object>)(args => objects[(string)args[0]])).Execute();
+                    (Func<object[], object>)(args => objects[(string)args[0]])).Execute());
             Ioc.Resolve<App.ICommand>("IoC.Register", "Game.Objects",
                 (Func<object[], object>)(_ => objects)).Execute();
             Ioc.Resolve<App.ICommand>("IoC.Register", "Game.Ship",
@@ -376,7 +359,7 @@ public sealed class ConfiguredGameFactory
             HeadingPolicies[effectiveRules.FollowHeading],
             initialCollisionPolicy);
 
-        if (!_objects.TryAdd(gameId, objects)) throw new InvalidOperationException("Duplicate game.");
+        Guard.Require(_objects.TryAdd(gameId, objects), () => new InvalidOperationException("Duplicate game."));
         _initialObjects[gameId] = objects.Select(pair => CaptureShip(pair.Value) with
         {
             Health = ((Ship)pair.Value["Ship"]).Health,
@@ -392,34 +375,55 @@ public sealed class ConfiguredGameFactory
         Publish(gameId);
     }
 
+    private void ApplyCollisionDamage(
+        string gameId,
+        IReadOnlyDictionary<string, IDictionary<string, object>> objects,
+        GameCollisionDto collision,
+        Ship shipA,
+        Ship shipB,
+        int damage)
+    {
+        shipA.Health = Math.Max(0, shipA.Health - damage);
+        shipB.Health = Math.Max(0, shipB.Health - damage);
+        Guard.When(objects.ContainsKey(collision.ShipA), () => objects[collision.ShipA]["Health"] = shipA.Health);
+        Guard.When(objects.ContainsKey(collision.ShipB), () => objects[collision.ShipB]["Health"] = shipB.Health);
+
+        Publish(gameId);
+        _log($"Collision damage applied: game={gameId}, damage={damage}, {collision.ShipA}={shipA.Health}, {collision.ShipB}={shipB.Health}");
+        Guard.When(shipA.Health <= 0 || shipB.Health <= 0, () =>
+        {
+            var outcome = BuildCollisionOutcome(shipA, shipB);
+            _outcomes[gameId] = outcome;
+            OnGameFinished?.Invoke(gameId, outcome);
+        });
+    }
+
     internal void ValidateStartRules(string gameId, GameRulesSnapshotDto rules)
     {
         var errors = new List<string>();
         GameRulePolicyCatalog.Validate(rules, _gameConfigs[gameId].DefinedCommands, errors);
-        if (errors.Count > 0) throw new ArgumentException(string.Join(" ", errors));
-        if (rules.CheckCollisions && _initialObjects[gameId].Any(ship => ship.Position.Length < 2))
-            throw new ArgumentException("Collision checks require two-dimensional positions.");
+        Guard.Require(errors.Count == 0, () => new ArgumentException(string.Join(" ", errors)));
+        Guard.Reject(rules.CheckCollisions && _initialObjects[gameId].Any(ship => ship.Position.Length < 2),
+            () => new ArgumentException("Collision checks require two-dimensional positions."));
     }
 
     public void ConfigureAndResetBeforeStart(string gameId, GameRulesSnapshotDto? customRules)
     {
-        if (!_gameConfigs.TryGetValue(gameId, out var existing) ||
-            !_objects.TryGetValue(gameId, out var objects) ||
-            !_initialObjects.TryGetValue(gameId, out var initial))
-        {
-            throw new KeyNotFoundException(gameId);
-        }
+        var existing = _gameConfigs.GetValueOrDefault(gameId);
+        var objects = _objects.GetValueOrDefault(gameId);
+        var initial = _initialObjects.GetValueOrDefault(gameId);
+        Guard.Require(existing is not null && objects is not null && initial is not null, () => new KeyNotFoundException(gameId));
 
         var nextRules = customRules ?? ReadDefaultRules();
         ValidateStartRules(gameId, nextRules);
-        var allowed = GameRulePolicyCatalog.ResolveEffectiveCommands(nextRules, existing.DefinedCommands);
+        var allowed = GameRulePolicyCatalog.ResolveEffectiveCommands(nextRules, existing!.DefinedCommands);
         var grid = _grids[gameId];
         var checker = _checkers[gameId];
         var resetShips = new List<Ship>();
 
-        foreach (var snapshot in initial)
+        foreach (var snapshot in initial!)
         {
-            var dict = objects[snapshot.Id];
+            var dict = objects![snapshot.Id];
             grid.Remove((Ship)dict["Ship"]);
             var pos = new NVector(snapshot.Position);
             var vel = new NVector(snapshot.Velocity);
@@ -472,9 +476,9 @@ public sealed class ConfiguredGameFactory
         var bId = shipB.Id.ToString() ?? "ship-2";
         var ship1 = aId == "ship-1" ? shipA : (bId == "ship-1" ? shipB : shipA);
         var other = ReferenceEquals(ship1, shipA) ? shipB : shipA;
-        if (ship1.Health <= 0)
-            return new("lost", other.Id.ToString(), "ship-1", "Корабль уничтожен при столкновении", DateTimeOffset.UtcNow);
-        return new("won", "ship-1", other.Id.ToString(), $"Корабль {other.Id} уничтожен при столкновении", DateTimeOffset.UtcNow);
+        return ship1.Health <= 0
+            ? new("lost", other.Id.ToString(), "ship-1", "Корабль уничтожен при столкновении", DateTimeOffset.UtcNow)
+            : new("won", "ship-1", other.Id.ToString(), $"Корабль {other.Id} уничтожен при столкновении", DateTimeOffset.UtcNow);
     }
 
     public DslValidationResultDto ValidateRulesDsl(string gameId, string? dsl) =>
@@ -482,15 +486,12 @@ public sealed class ConfiguredGameFactory
 
     private static IMotionRulePolicy BuildMotionPolicy(GameRulesSnapshotDto rules)
     {
-        var policies = new List<IMotionRulePolicy>();
-        if (rules.MaxStep is { } maxStep)
-            policies.Add(new MaxStepMotionPolicy(maxStep));
-        if (rules.FieldBounds is { } bounds)
-            policies.Add(new FieldBoundsMotionPolicy(bounds.MinX, bounds.MaxX, bounds.MinY, bounds.MaxY));
-
-        return policies.Count == 0
-            ? new UnboundedMotionPolicy()
-            : new CompositeMotionPolicy(policies.ToArray());
+        IMotionRulePolicy[] policies =
+        [
+            .. rules.MaxStep is { } maxStep ? new IMotionRulePolicy[] { new MaxStepMotionPolicy(maxStep) } : [],
+            .. rules.FieldBounds is { } bounds ? new IMotionRulePolicy[] { new FieldBoundsMotionPolicy(bounds.MinX, bounds.MaxX, bounds.MinY, bounds.MaxY) } : []
+        ];
+        return policies.Length == 0 ? new UnboundedMotionPolicy() : new CompositeMotionPolicy(policies);
     }
 
     internal void Detach(string id)
@@ -522,31 +523,25 @@ public sealed class ConfiguredGameFactory
 
     public GameOutcomeDto? ReadOutcome(string id) => _outcomes.TryGetValue(id, out var outcome) ? outcome : null;
 
-    public void SetExitedOutcome(string id)
-    {
-        if (_gameConfigs.ContainsKey(id))
-            _outcomes[id] = new("exited", null, null, "Игрок вышел из игры", DateTimeOffset.UtcNow);
-    }
+    public void SetExitedOutcome(string id) =>
+        Guard.When(_gameConfigs.ContainsKey(id), () =>
+            _outcomes[id] = new("exited", null, null, "Игрок вышел из игры", DateTimeOffset.UtcNow));
 
-    public void ClearCollision(string id)
-    {
-        if (_collisions.ContainsKey(id))
-            _collisions[id] = null;
-    }
+    public void ClearCollision(string id) =>
+        Guard.When(_collisions.ContainsKey(id), () => _collisions[id] = null);
 
     public IReadOnlyCollection<string> ReadObjectIds(string id) =>
         _objectIds.TryGetValue(id, out var ids) ? ids.ToArray() : Array.Empty<string>();
 
     public void ValidateCommandArguments(string gameId, string commandName, JsonElement arguments)
     {
-        if (!_gameConfigs.TryGetValue(gameId, out var config) ||
-            !config.AllowedCommands.TryGetValue(commandName, out var definition) ||
-            !_objectIds.TryGetValue(gameId, out var knownObjectIds))
-        {
-            throw new InvalidOperationException(SubmissionReasons.UnknownCommand);
-        }
+        var config = _gameConfigs.GetValueOrDefault(gameId);
+        var definition = config?.AllowedCommands.GetValueOrDefault(commandName);
+        var knownObjectIds = _objectIds.GetValueOrDefault(gameId);
+        Guard.Require(config is not null && definition is not null && knownObjectIds is not null,
+            () => new InvalidOperationException(SubmissionReasons.UnknownCommand));
 
-        CommandArgumentBinder.Bind(definition, arguments, knownObjectIds);
+        CommandArgumentBinder.Bind(definition!, arguments, knownObjectIds!);
     }
 
     private static GameObjectSnapshotDto CopySnapshot(GameObjectSnapshotDto ship) =>
@@ -580,8 +575,7 @@ public sealed class ConfiguredGameFactory
         var ship = (Ship)values["Ship"];
         var snapshot = ship.CreateSnapshot();
         var velocity = snapshot.AngleVelocity!;
-        if (snapshot.Direction[1] != velocity[1])
-            throw new InvalidOperationException("Incompatible angle units.");
+        Guard.Require(snapshot.Direction[1] == velocity[1], () => new InvalidOperationException("Incompatible angle units."));
         return new(snapshot.ShipId, snapshot.Position, snapshot.Velocity, snapshot.Direction[0], velocity[0],
             snapshot.FuelLevel, snapshot.FuelConsumption, snapshot.Direction[1], ship.Health, ship.MaxHealth);
     }
@@ -591,8 +585,7 @@ public sealed class ConfiguredGameFactory
         var shipObj = (Ship)values["Ship"];
         var ship = shipObj.CreateSnapshot();
         var velocity = ship.AngleVelocity!;
-        if (ship.Direction[1] != velocity[1])
-            throw new InvalidOperationException("Incompatible angle units.");
+        Guard.Require(ship.Direction[1] == velocity[1], () => new InvalidOperationException("Incompatible angle units."));
         var hasCustomHealth = shipObj.Health != Ship.DefaultHealth || shipObj.MaxHealth != Ship.DefaultHealth;
         return new(ship.ShipId, ship.Position, ship.Velocity, ship.Direction[0], velocity[0],
             ship.FuelLevel, ship.FuelConsumption, ship.Direction[1],
@@ -644,31 +637,29 @@ public sealed class ConfiguredGameFactory
 
     private ICommand PrepareConfiguredCommand(CommandRequestDto request)
     {
-        if (!_gameConfigs.TryGetValue(request.GameId, out var config) ||
-            !config.AllowedCommands.TryGetValue(request.Command, out var definition) ||
-            !_objectIds.TryGetValue(request.GameId, out var knownObjectIds))
-        {
-            throw new InvalidOperationException(SubmissionReasons.UnknownCommand);
-        }
+        var config = _gameConfigs.GetValueOrDefault(request.GameId);
+        var definition = config?.AllowedCommands.GetValueOrDefault(request.Command);
+        var knownObjectIds = _objectIds.GetValueOrDefault(request.GameId);
+        Guard.Require(config is not null && definition is not null && knownObjectIds is not null,
+            () => new InvalidOperationException(SubmissionReasons.UnknownCommand));
 
-        if (_outcomes.TryGetValue(request.GameId, out var outcome) && outcome is not null)
-            throw new InvalidOperationException("Игра завершена. Начните новую игру.");
+        Guard.Reject(_outcomes.GetValueOrDefault(request.GameId) is not null,
+            () => new InvalidOperationException("Игра завершена. Начните новую игру."));
 
-        var (objectId, boundArgs) = CommandArgumentBinder.Bind(definition, request.Arguments, knownObjectIds);
+        var (objectId, boundArgs) = CommandArgumentBinder.Bind(definition!, request.Arguments, knownObjectIds!);
         var commandName = request.Command;
 
         // Only immutable IDs and validated arguments cross the HTTP/worker boundary. IoC is resolved inside the game's scope.
         return new CallbackCommand(() =>
         {
-            if (!_gameConfigs.TryGetValue(request.GameId, out var current) || !ReferenceEquals(current, config))
-                throw new InvalidOperationException(SubmissionReasons.StaleGeneration);
-            if (_outcomes.TryGetValue(request.GameId, out var currentOutcome) && currentOutcome is not null)
-                throw new InvalidOperationException("Игра завершена.");
+            var current = _gameConfigs.GetValueOrDefault(request.GameId);
+            Guard.Require(ReferenceEquals(current, config), () => new InvalidOperationException(SubmissionReasons.StaleGeneration));
+            Guard.Reject(_outcomes.GetValueOrDefault(request.GameId) is not null,
+                () => new InvalidOperationException("Игра завершена."));
 
             var obj = Ioc.Resolve<IDictionary<string, object>>("Game.Object", objectId);
             var ship = (Ship)obj["Ship"];
-            if (ship.Health <= 0)
-                throw new CommandException($"Корабль {objectId} уничтожен.");
+            Guard.Require(ship.Health > 0, () => new CommandException($"Корабль {objectId} уничтожен."));
 
             var policy = Ioc.Resolve<ICollisionCheckPolicy>("Collision.Policy");
             try { Ioc.Resolve<ICommand>($"Commands.{commandName}", obj, boundArgs).Execute(); }

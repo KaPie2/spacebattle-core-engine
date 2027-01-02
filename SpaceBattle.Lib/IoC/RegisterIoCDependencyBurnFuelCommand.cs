@@ -9,16 +9,11 @@ public class RegisterIoCDependencyBurnFuelCommand : ICommand
         Ioc.Resolve<App.ICommand>(
             "IoC.Register",
             "Commands.BurnFuel",
-            (object[] args) =>
+            (object[] args) => args[0] switch
             {
-                if (args[0] is IFuelable fuelable)
-                {
-                    return new BurnFuelCommand(fuelable);
-                }
-
-                var fuelableObject = (IDictionary<string, object>)args[0];
-                var adapter = Ioc.Resolve<IFuelable>("Adapters.IFuelable", fuelableObject);
-                return new BurnFuelCommand(adapter);
+                IFuelable fuelable => new BurnFuelCommand(fuelable),
+                IDictionary<string, object> bag => new BurnFuelCommand(Ioc.Resolve<IFuelable>("Adapters.IFuelable", bag)),
+                _ => throw new InvalidCastException("Expected IFuelable or property dictionary.")
             }
         ).Execute();
     }

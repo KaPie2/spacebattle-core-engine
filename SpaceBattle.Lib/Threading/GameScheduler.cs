@@ -10,18 +10,19 @@ public sealed class GameScheduler
     public GameSlot GetSlot(IScheduledGame game)
     {
         ArgumentNullException.ThrowIfNull(game);
-        if (!_slots.TryGetValue(game, out var slot)) _slots.Add(game, slot = new GameSlot(game));
-        return slot;
+        return _slots.TryGetValue(game, out var slot)
+            ? slot
+            : (_slots[game] = new GameSlot(game));
     }
 
     public void NotifyReady(IScheduledGame game)
     {
         var slot = GetSlot(game);
-        if (slot.State == GameSlotState.Empty && game.HasWork)
+        Guard.When(slot.State == GameSlotState.Empty && game.HasWork, () =>
         {
             slot.State = GameSlotState.Ready;
             _readyGames.AddLast(slot);
-        }
+        });
     }
 
     public bool TryLease(out GameSlot slot) => TryLease(out slot, null);
@@ -30,12 +31,17 @@ public sealed class GameScheduler
     {
         while (_readyGames.First is { } first)
         {
-            slot = first.Value;
+            var candidate = first.Value;
             _readyGames.RemoveFirst();
-            if (releasing?.Invoke(slot.Game) == true) continue;
-            if (!slot.Game.HasWork) { slot.State = GameSlotState.Empty; continue; }
-            slot.State = GameSlotState.Running;
-            return true;
+            var skipForRelease = releasing?.Invoke(candidate.Game) == true;
+            Guard.When(!skipForRelease && !candidate.Game.HasWork, () => candidate.State = GameSlotState.Empty);
+            bool canLease = !skipForRelease && candidate.Game.HasWork;
+            while (canLease)
+            {
+                candidate.State = GameSlotState.Running;
+                slot = candidate;
+                return true;
+            }
         }
         slot = null!;
         return false;
@@ -43,14 +49,15 @@ public sealed class GameScheduler
 
     public void Complete(GameSlot slot, bool reschedule = true)
     {
-        if (slot.State != GameSlotState.Running) throw new InvalidOperationException("Game has no outstanding lease.");
+        Guard.Require(slot.State == GameSlotState.Running, () => new InvalidOperationException("Game has no outstanding lease."));
         slot.ReturnLease();
-        if (_onReturn.Remove(slot, out var release))
+        var releasePending = _onReturn.Remove(slot, out var release);
+        IReadOnlyDictionary<bool, Action> completionHandlers = new Dictionary<bool, Action>
         {
-            if (reschedule) release();
-            return;
-        }
-        if (reschedule) NotifyReady(slot.Game);
+            [true] = () => Guard.When(reschedule, release!),
+            [false] = () => Guard.When(reschedule, () => NotifyReady(slot.Game))
+        };
+        completionHandlers[releasePending]();
     }
 
     // Called at the transfer marker, on the source dispatcher. Never wait for an executor here.
@@ -62,22 +69,31 @@ public sealed class GameScheduler
             _slots.Remove(game);
             detached();
         }
-        if (slot.State == GameSlotState.Running)
+
+        IReadOnlyDictionary<bool, Action> releaseHandlers = new Dictionary<bool, Action>
         {
-            _onReturn.Add(slot, Detach);
-            return;
-        }
-        _readyGames.Remove(slot);
-        Detach();
+            [true] = () => _onReturn.Add(slot, Detach),
+            [false] = () =>
+            {
+                _readyGames.Remove(slot);
+                Detach();
+            }
+        };
+        releaseHandlers[slot.State == GameSlotState.Running]();
     }
 
     // Synchronous composition retained for standalone callers, not the server runtime.
     public bool TryRunNext()
     {
-        if (!TryLease(out var slot)) return false;
+        var leased = TryLease(out var slot);
+        Guard.When(leased, () => RunLeasedSync(slot));
+        return leased;
+    }
+
+    private void RunLeasedSync(GameSlot slot)
+    {
         try { slot.Game.Execute(); }
         catch { Complete(slot, false); throw; }
         Complete(slot);
-        return true;
     }
 }

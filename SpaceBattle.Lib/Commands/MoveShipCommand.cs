@@ -34,10 +34,7 @@ public class MoveShipCommand : ICommand
     {
         var target = _state ?? new Dictionary<string, object>(StringComparer.Ordinal);
         // An empty external projection starts at the ship's pre-move state.
-        if (_state is { Count: 0 })
-        {
-            SaveProjection(target, _ship.Position, _ship.FuelLevel, null);
-        }
+        Guard.When(_state is { Count: 0 }, () => SaveProjection(target, _ship.Position, _ship.FuelLevel, null));
 
         var newPos = _ship.Position + _ship.Velocity;
         _motionPolicy.ValidateMove(_ship.Position, _ship.Velocity, newPos);

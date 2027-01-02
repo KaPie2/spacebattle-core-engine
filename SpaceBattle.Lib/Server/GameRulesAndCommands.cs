@@ -55,22 +55,19 @@ public static class GameRulesTxtParser
         var draft = new RuleDraft();
         var lines = content.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
 
-        for (var i = 0; i < lines.Length; i++)
+        foreach (var (trimmed, lineNumber) in lines
+            .Select((raw, index) => (Trimmed: raw.Trim(), LineNumber: index + 1))
+            .Where(entry => entry.Trimmed.Length > 0 && !entry.Trimmed.StartsWith('#') && !entry.Trimmed.StartsWith(';')))
         {
-            var trimmed = lines[i].Trim();
-            if (trimmed.Length == 0 || trimmed.StartsWith('#') || trimmed.StartsWith(';'))
-                continue;
-
             var separator = trimmed.IndexOf('=');
-            if (separator <= 0)
-                throw new FormatException($"Invalid rule syntax on line {i + 1}: expected 'key = value'.");
+            Guard.Require(separator > 0, () => new FormatException($"Invalid rule syntax on line {lineNumber}: expected 'key = value'."));
 
             var key = trimmed[..separator].Trim();
             var value = StripInlineComment(trimmed[(separator + 1)..]).Trim();
-            if (!KeyHandlers.TryGetValue(key, out var apply))
-                throw new FormatException($"Unknown rule key '{key}' on line {i + 1}.");
+            var apply = KeyHandlers.GetValueOrDefault(key);
+            Guard.Require(apply is not null, () => new FormatException($"Unknown rule key '{key}' on line {lineNumber}."));
 
-            apply(draft, value, i + 1);
+            apply!(draft, value, lineNumber);
         }
 
         return new GameRulesSnapshotDto(
@@ -101,34 +98,49 @@ public static class GameRulesTxtParser
     private static GameBoundsDto ParseBounds(string value, int line)
     {
         var parts = value.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (parts.Length != 4 ||
-            !int.TryParse(parts[0], out var minX) || !int.TryParse(parts[1], out var maxX) ||
-            !int.TryParse(parts[2], out var minY) || !int.TryParse(parts[3], out var maxY) ||
-            minX > maxX || minY > maxY)
-        {
-            throw new FormatException($"Rule 'field_bounds' on line {line} expects 'minX, maxX, minY, maxY' with min <= max.");
-        }
-
-        return new GameBoundsDto(minX, maxX, minY, maxY);
+        var parsed = parts.Length == 4
+            && int.TryParse(parts[0], out var minX) && int.TryParse(parts[1], out var maxX)
+            && int.TryParse(parts[2], out var minY) && int.TryParse(parts[3], out var maxY)
+            && minX <= maxX && minY <= maxY
+            ? new GameBoundsDto(minX, maxX, minY, maxY)
+            : null;
+        return parsed ?? throw new FormatException($"Rule 'field_bounds' on line {line} expects 'minX, maxX, minY, maxY' with min <= max.");
     }
 
     private static IReadOnlyList<string>? ParseCommands(string value, int line)
     {
-        if (string.IsNullOrWhiteSpace(value) || value == "*")
-            return null;
-
-        var items = value.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Distinct(StringComparer.Ordinal)
-            .ToArray();
-        if (items.Length == 0)
-            throw new FormatException($"Rule 'allowed_commands' on line {line} cannot be empty.");
-
-        return items;
+        return Guard.Match(
+            string.IsNullOrWhiteSpace(value) || value == "*",
+            () => (IReadOnlyList<string>?)null,
+            () =>
+            {
+                var items = value.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Distinct(StringComparer.Ordinal)
+                    .ToArray();
+                Guard.Require(items.Length > 0, () => new FormatException($"Rule 'allowed_commands' on line {line} cannot be empty."));
+                return items;
+            });
     }
 }
 
 public static class GameRulePolicyCatalog
 {
+    private static readonly IReadOnlyList<(Func<GameRulesSnapshotDto, IReadOnlyDictionary<string, CommandDefinitionDto>?, bool> Failed, string Message)> RuleChecks =
+    [
+        ((rules, _) => rules.FieldBounds is { } bounds && (bounds.MinX > bounds.MaxX || bounds.MinY > bounds.MaxY),
+            "Game rules FieldBounds requires MinX <= MaxX and MinY <= MaxY."),
+        ((rules, _) => rules.MaxStep is <= 0 or > GameRulesDsl.MaxStepLimit,
+            $"Game rules MaxStep must be between 1 and {GameRulesDsl.MaxStepLimit}."),
+        ((rules, _) => rules.CollisionDamage is not null && !rules.CheckCollisions,
+            "Game rules CollisionDamage requires CheckCollisions to be enabled."),
+        ((rules, _) => rules.CollisionDamage is { } dmg && (dmg < GameRulesDsl.MinCollisionDamage || dmg > GameRulesDsl.MaxCollisionDamage),
+            $"Game rules CollisionDamage must be between {GameRulesDsl.MinCollisionDamage} and {GameRulesDsl.MaxCollisionDamage}."),
+        ((rules, _) => rules.AllowedCommands is { Count: > 0 } allowed && allowed.Any(string.IsNullOrWhiteSpace),
+            "Game rules AllowedCommands cannot contain blank command names."),
+        ((rules, commands) => rules.AllowedCommands is { Count: > 0 } allowed && commands is not null && allowed.Any(name => name != "*" && !commands.ContainsKey(name)),
+            "Game rules AllowedCommands references an undefined command.")
+    ];
+
     public static IReadOnlySet<string> SupportedSteps { get; } = new HashSet<string>(StringComparer.Ordinal)
     {
         "Ship.Move",
@@ -170,72 +182,49 @@ public static class GameRulePolicyCatalog
         ICollection<string> errors)
     {
         ArgumentNullException.ThrowIfNull(errors);
-
-        if (rules is not null)
+        Guard.When(rules is not null, () =>
         {
-            if (rules.FieldBounds is { } bounds && (bounds.MinX > bounds.MaxX || bounds.MinY > bounds.MaxY))
-                errors.Add("Game rules FieldBounds requires MinX <= MaxX and MinY <= MaxY.");
+            foreach (var (_, message) in RuleChecks.Where(check => check.Failed(rules!, commands)))
+                errors.Add(message);
+        });
+        Guard.When(commands is not null, () => ValidateCommands(commands!, errors));
+    }
 
-            if (rules.MaxStep is <= 0 or > GameRulesDsl.MaxStepLimit)
-                errors.Add($"Game rules MaxStep must be between 1 and {GameRulesDsl.MaxStepLimit}.");
-
-            if (rules.CollisionDamage is { } dmg)
-            {
-                if (!rules.CheckCollisions)
-                    errors.Add("Game rules CollisionDamage requires CheckCollisions to be enabled.");
-                if (dmg < GameRulesDsl.MinCollisionDamage || dmg > GameRulesDsl.MaxCollisionDamage)
-                    errors.Add($"Game rules CollisionDamage must be between {GameRulesDsl.MinCollisionDamage} and {GameRulesDsl.MaxCollisionDamage}.");
-            }
-
-            if (rules.AllowedCommands is { Count: > 0 } allowed)
-            {
-                if (allowed.Any(string.IsNullOrWhiteSpace))
-                    errors.Add("Game rules AllowedCommands cannot contain blank command names.");
-
-                if (commands is not null && allowed.Any(name => name != "*" && !commands.ContainsKey(name)))
-                    errors.Add("Game rules AllowedCommands references an undefined command.");
-            }
-        }
-
-        if (commands is null) return;
-
-        if (commands.Count == 0)
-            errors.Add("Game Commands catalog cannot be empty when specified.");
+    private static void ValidateCommands(IReadOnlyDictionary<string, CommandDefinitionDto> commands, ICollection<string> errors)
+    {
+        Guard.When(commands.Count == 0, () => errors.Add("Game Commands catalog cannot be empty when specified."));
 
         foreach (var (name, def) in commands)
         {
-            if (string.IsNullOrWhiteSpace(name))
-            {
-                errors.Add("Command name cannot be empty.");
-                continue;
-            }
-
-            if (def is null || def.Steps is null || def.Steps.Count == 0 ||
-                def.Steps.Any(step => string.IsNullOrWhiteSpace(step) || !SupportedSteps.Contains(step)))
-            {
-                errors.Add($"Command '{name}' must reference only supported IoC steps.");
-            }
-
-            if (def?.Arguments is null) continue;
-
-            foreach (var (argName, spec) in def.Arguments)
-            {
-                if (string.IsNullOrWhiteSpace(argName) || spec is null || !SupportedArgumentTypes.Contains(spec.Type))
-                {
-                    errors.Add($"Command '{name}' has invalid argument spec '{argName}'.");
-                    continue;
-                }
-
-                if (spec.Min is not null && spec.Max is not null && spec.Min > spec.Max)
-                    errors.Add($"Command '{name}' argument '{argName}' has Min > Max.");
-
-                if (spec.Length is <= 0)
-                    errors.Add($"Command '{name}' argument '{argName}' Length must be positive.");
-
-                if (spec.Default is { } defVal && ((spec.Min is { } min && defVal < min) || (spec.Max is { } max && defVal > max)))
-                    errors.Add($"Command '{name}' argument '{argName}' Default is out of range.");
-            }
+            var emptyName = string.IsNullOrWhiteSpace(name);
+            Guard.When(emptyName, () => errors.Add("Command name cannot be empty."));
+            Guard.When(!emptyName, () => ValidateCommandDefinition(name, def, errors));
         }
+    }
+
+    private static void ValidateCommandDefinition(string name, CommandDefinitionDto? def, ICollection<string> errors)
+    {
+        var invalidSteps = def is null || def.Steps is null || def.Steps.Count == 0 ||
+            def.Steps.Any(step => string.IsNullOrWhiteSpace(step) || !SupportedSteps.Contains(step));
+        Guard.When(invalidSteps, () => errors.Add($"Command '{name}' must reference only supported IoC steps."));
+
+        foreach (var (argName, spec) in def?.Arguments ?? Enumerable.Empty<KeyValuePair<string, CommandArgumentSpecDto>>())
+            ValidateArgumentSpec(name, argName, spec, errors);
+    }
+
+    private static void ValidateArgumentSpec(string commandName, string argName, CommandArgumentSpecDto? spec, ICollection<string> errors)
+    {
+        var invalidHeader = string.IsNullOrWhiteSpace(argName) || spec is null || !SupportedArgumentTypes.Contains(spec.Type);
+        Guard.When(invalidHeader, () => errors.Add($"Command '{commandName}' has invalid argument spec '{argName}'."));
+        Guard.When(!invalidHeader, () =>
+        {
+            Guard.When(spec!.Min is not null && spec.Max is not null && spec.Min > spec.Max,
+                () => errors.Add($"Command '{commandName}' argument '{argName}' has Min > Max."));
+            Guard.When(spec.Length is <= 0,
+                () => errors.Add($"Command '{commandName}' argument '{argName}' Length must be positive."));
+            Guard.When(spec.Default is { } defVal && ((spec.Min is { } min && defVal < min) || (spec.Max is { } max && defVal > max)),
+                () => errors.Add($"Command '{commandName}' argument '{argName}' Default is out of range."));
+        });
     }
 
     public static IReadOnlyDictionary<string, CommandDefinitionDto> ResolveEffectiveCommands(
@@ -245,19 +234,16 @@ public static class GameRulePolicyCatalog
         ArgumentNullException.ThrowIfNull(rules);
         ArgumentNullException.ThrowIfNull(definedCommands);
 
-        if (rules.AllowedCommands is null || rules.AllowedCommands.Count == 0 || rules.AllowedCommands.Contains("*"))
-            return new Dictionary<string, CommandDefinitionDto>(definedCommands, StringComparer.Ordinal);
-
-        var filtered = new Dictionary<string, CommandDefinitionDto>(StringComparer.Ordinal);
-        foreach (var commandName in rules.AllowedCommands)
-        {
-            if (!definedCommands.TryGetValue(commandName, out var definition))
-                throw new ArgumentException($"Allowed command '{commandName}' is not defined in Commands JSON.");
-
-            filtered[commandName] = definition;
-        }
-
-        return filtered;
+        var unrestricted = rules.AllowedCommands is null || rules.AllowedCommands.Count == 0 || rules.AllowedCommands.Contains("*");
+        return Guard.Match(
+            unrestricted,
+            () => new Dictionary<string, CommandDefinitionDto>(definedCommands, StringComparer.Ordinal),
+            () => rules.AllowedCommands!.Distinct(StringComparer.Ordinal).ToDictionary(
+                commandName => commandName,
+                commandName => definedCommands.TryGetValue(commandName, out var definition)
+                    ? definition
+                    : throw new ArgumentException($"Allowed command '{commandName}' is not defined in Commands JSON."),
+                StringComparer.Ordinal));
     }
 }
 
@@ -277,87 +263,65 @@ public static class CommandArgumentBinder
         JsonElement rawArguments,
         IReadOnlySet<string> knownObjectIds)
     {
-        if (rawArguments.ValueKind != JsonValueKind.Object)
-            throw new InvalidOperationException(SubmissionReasons.InvalidArguments);
+        Guard.Require(rawArguments.ValueKind == JsonValueKind.Object,
+            () => new InvalidOperationException(SubmissionReasons.InvalidArguments));
 
         var specs = definition.Arguments ?? new Dictionary<string, CommandArgumentSpecDto>(StringComparer.Ordinal);
         var bound = new Dictionary<string, object>(StringComparer.Ordinal);
 
         foreach (var prop in rawArguments.EnumerateObject())
         {
-            if (!specs.TryGetValue(prop.Name, out var spec) || !Handlers.TryGetValue(spec.Type, out var parse))
-                throw new InvalidOperationException(SubmissionReasons.InvalidArguments);
+            var spec = specs.GetValueOrDefault(prop.Name);
+            var parse = spec is null ? null : Handlers.GetValueOrDefault(spec.Type);
+            Guard.Require(spec is not null && parse is not null,
+                () => new InvalidOperationException(SubmissionReasons.InvalidArguments));
 
-            bound[prop.Name] = parse(prop.Value, spec, knownObjectIds);
+            bound[prop.Name] = parse!(prop.Value, spec!, knownObjectIds);
         }
 
-        foreach (var (name, spec) in specs)
+        foreach (var (name, spec) in specs.Where(pair => !bound.ContainsKey(pair.Key)))
         {
-            if (bound.ContainsKey(name)) continue;
-
-            if (spec.Required)
-                throw new InvalidOperationException(SubmissionReasons.InvalidArguments);
-
-            if (spec.Default is { } fallback)
-                bound[name] = fallback;
+            Guard.Reject(spec.Required, () => new InvalidOperationException(SubmissionReasons.InvalidArguments));
+            Guard.When(spec.Default is not null, () => bound[name] = spec.Default!);
         }
 
-        if (!bound.TryGetValue("objectId", out var idValue) || idValue is not string objectId ||
-            !knownObjectIds.Contains(objectId))
-        {
-            throw new InvalidOperationException(SubmissionReasons.InvalidArguments);
-        }
+        var hasObjectId = bound.TryGetValue("objectId", out var idValue) && idValue is string id && knownObjectIds.Contains(id);
+        Guard.Require(hasObjectId, () => new InvalidOperationException(SubmissionReasons.InvalidArguments));
 
-        return (objectId, bound);
+        return ((string)bound["objectId"], bound);
     }
 
     private static object ParseObjectId(JsonElement element, CommandArgumentSpecDto spec, IReadOnlySet<string> knownIds)
     {
-        if (element.ValueKind != JsonValueKind.String || element.GetString() is not { } id || !knownIds.Contains(id))
-            throw new InvalidOperationException(SubmissionReasons.InvalidArguments);
-
-        return id;
+        var id = element.ValueKind == JsonValueKind.String ? element.GetString() : null;
+        Guard.Require(id is not null && knownIds.Contains(id), () => new InvalidOperationException(SubmissionReasons.InvalidArguments));
+        return id!;
     }
 
     private static object ParseString(JsonElement element, CommandArgumentSpecDto spec, IReadOnlySet<string> _)
     {
-        if (element.ValueKind != JsonValueKind.String || element.GetString() is not { } text || string.IsNullOrWhiteSpace(text))
-            throw new InvalidOperationException(SubmissionReasons.InvalidArguments);
-
-        return text;
+        var text = element.ValueKind == JsonValueKind.String ? element.GetString() : null;
+        Guard.Reject(string.IsNullOrWhiteSpace(text), () => new InvalidOperationException(SubmissionReasons.InvalidArguments));
+        return text!;
     }
 
     private static object ParseInt(JsonElement element, CommandArgumentSpecDto spec, IReadOnlySet<string> _)
     {
-        if (element.ValueKind != JsonValueKind.Number || !element.TryGetInt32(out var number))
-            throw new InvalidOperationException(SubmissionReasons.InvalidArguments);
-
-        if ((spec.Min is { } min && number < min) || (spec.Max is { } max && number > max))
-            throw new InvalidOperationException(SubmissionReasons.InvalidArguments);
-
+        int number = 0;
+        var parsed = element.ValueKind == JsonValueKind.Number && element.TryGetInt32(out number);
+        Guard.Require(parsed, () => new InvalidOperationException(SubmissionReasons.InvalidArguments));
+        Guard.Reject((spec.Min is { } min && number < min) || (spec.Max is { } max && number > max),
+            () => new InvalidOperationException(SubmissionReasons.InvalidArguments));
         return number;
     }
 
     private static object ParseIntArray(JsonElement element, CommandArgumentSpecDto spec, IReadOnlySet<string> _)
     {
-        if (element.ValueKind != JsonValueKind.Array)
-            throw new InvalidOperationException(SubmissionReasons.InvalidArguments);
-
-        var values = new List<int>();
-        foreach (var item in element.EnumerateArray())
-        {
-            if (item.ValueKind != JsonValueKind.Number || !item.TryGetInt32(out var number))
-                throw new InvalidOperationException(SubmissionReasons.InvalidArguments);
-
-            if ((spec.Min is { } min && number < min) || (spec.Max is { } max && number > max))
-                throw new InvalidOperationException(SubmissionReasons.InvalidArguments);
-
-            values.Add(number);
-        }
-
-        if (spec.Length is { } len && values.Count != len)
-            throw new InvalidOperationException(SubmissionReasons.InvalidArguments);
-
-        return values.ToArray();
+        Guard.Require(element.ValueKind == JsonValueKind.Array, () => new InvalidOperationException(SubmissionReasons.InvalidArguments));
+        var values = element.EnumerateArray()
+            .Select(item => (int)ParseInt(item, spec, null!))
+            .ToArray();
+        Guard.Reject(spec.Length is { } len && values.Length != len, () => new InvalidOperationException(SubmissionReasons.InvalidArguments));
+        return values;
     }
 }

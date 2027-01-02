@@ -13,21 +13,18 @@ public sealed class SpareExecutorStrategy : IWorkerBalanceStrategy
         var targets = workers.Where(w => w.Phase == LifecyclePhase.Running && w.BusyExecutors < w.Executors &&
                 w.Games.Count(g => g.Pending > 0) < w.Executors)
             .OrderBy(w => w.Pending).ThenBy(w => w.WorkerId, StringComparer.Ordinal).ToArray();
-        if (targets.Length == 0) return null;
 
-        var sources = workers.Where(w => w.Phase == LifecyclePhase.Running && w.BusyExecutors == w.Executors)
-            .OrderByDescending(w => w.Pending).ThenBy(w => w.WorkerId, StringComparer.Ordinal);
-        foreach (var source in sources)
-        {
-            var waiting = source.Games.Where(g => g.Pending > 0 && !g.Running && !g.Transferring)
-                .OrderByDescending(g => g.Pending).ThenBy(g => g.GameId, StringComparer.Ordinal);
-            foreach (var game in waiting)
-            {
-                var target = targets.FirstOrDefault(w => w.Capacity - w.Pending >= game.Pending);
-                if (target is not null) return new WorkerMove(game.GameId, source.WorkerId, target.WorkerId);
-            }
-        }
-        return null;
+        return (
+            from source in workers
+            where source.Phase == LifecyclePhase.Running && source.BusyExecutors == source.Executors
+            orderby source.Pending descending, source.WorkerId
+            from game in source.Games
+            where game.Pending > 0 && !game.Running && !game.Transferring
+            orderby game.Pending descending, game.GameId
+            let target = targets.FirstOrDefault(w => w.Capacity - w.Pending >= game.Pending)
+            where target is not null
+            select new WorkerMove(game.GameId, source.WorkerId, target.WorkerId))
+            .FirstOrDefault();
     }
 }
 
@@ -54,20 +51,32 @@ public sealed class WorkerBalancer
 
     public WorkerMove? Observe(IReadOnlyList<WorkerStatus> workers)
     {
-        if (_lastAttempt is long last && _clock.GetElapsedTime(last) < _cooldown) return null;
-        var move = _strategy.Select(workers);
-        if (move is null)
-        {
-            _samples = 0;
-            return null;
-        }
+        bool coolingDown = _lastAttempt is long last && _clock.GetElapsedTime(last) < _cooldown;
+        return coolingDown ? null : EvaluateMove(_strategy.Select(workers));
+    }
+
+    private WorkerMove? EvaluateMove(WorkerMove? move) =>
+        move is null
+            ? ResetSamples()
+            : AdvancePair(move);
+
+    private WorkerMove? ResetSamples()
+    {
+        _samples = 0;
+        return null;
+    }
+
+    private WorkerMove? AdvancePair(WorkerMove move)
+    {
         var pair = (move.Source, move.Target);
         _samples = _previous == pair ? _samples + 1 : 1;
         _previous = pair;
-        if (_samples < _requiredSamples) return null;
-
-        _samples = 0;
-        _lastAttempt = _clock.GetTimestamp();
-        return move;
+        bool ready = _samples >= _requiredSamples;
+        Guard.When(ready, () =>
+        {
+            _samples = 0;
+            _lastAttempt = _clock.GetTimestamp();
+        });
+        return ready ? move : null;
     }
 }

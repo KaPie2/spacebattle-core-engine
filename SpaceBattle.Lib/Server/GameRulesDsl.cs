@@ -93,63 +93,90 @@ public static class GameRulesDsl
         (ch >= '0' && ch <= '9') ||
         ch is ' ' or '\t' or '_' or '-' or '.' or ',' or '=' or '[' or ']' or '>' or '#' or '*';
 
+    private sealed record StatementParser(
+        Func<string, bool> Matches,
+        Action<int, string, DslRuleDraft, DslParseContext> Parse);
+
+    private static readonly IReadOnlyList<StatementParser> StatementParsers =
+    [
+        new(
+            text => text.StartsWith("allow", StringComparison.OrdinalIgnoreCase)
+                && (text.Length == 5 || char.IsWhiteSpace(text[5]) || text[5] == '['),
+            (line, text, draft, context) => ApplyDirective(line, "allowed_commands", text[5..].Trim(), draft, context)),
+        new(
+            text => text.StartsWith("when", StringComparison.OrdinalIgnoreCase)
+                && (text.Length == 4 || char.IsWhiteSpace(text[4])),
+            (line, text, draft, context) => ParseWhenStatement(line, text[4..].Trim(), draft, context)),
+        new(
+            _ => true,
+            ParseRuleAssignment)
+    ];
+
     public static DslValidationResultDto ParseAndValidate(
         string? source,
         IReadOnlyDictionary<string, CommandDefinitionDto>? definedCommands = null)
     {
         var errors = new List<DslValidationErrorDto>();
-        if (string.IsNullOrWhiteSpace(source))
-        {
-            errors.Add(new(1, "DSL пуст. Задайте хотя бы одно правило (например: rule burn_fuel = on)."));
-            return new(false, errors);
-        }
+        return ValidateEnvelope(source, errors) is { } rawLines
+            ? ParseLines(rawLines, definedCommands, errors)
+            : new DslValidationResultDto(false, errors);
+    }
 
-        if (source.Length > MaxSourceLength)
-        {
-            errors.Add(new(1, $"DSL слишком длинный ({source.Length} симв., максимум {MaxSourceLength})."));
-            return new(false, errors);
-        }
+    private static string[]? ValidateEnvelope(string? source, List<DslValidationErrorDto> errors)
+    {
+        var empty = string.IsNullOrWhiteSpace(source);
+        Guard.When(empty, () => errors.Add(new(1, "DSL пуст. Задайте хотя бы одно правило (например: rule burn_fuel = on).")));
+        return Guard.Match(
+            empty,
+            () => (string[]?)null,
+            () =>
+            {
+                var tooLong = source!.Length > MaxSourceLength;
+                Guard.When(tooLong, () => errors.Add(new(1, $"DSL слишком длинный ({source.Length} симв., максимум {MaxSourceLength}).")));
+                return Guard.Match(
+                    tooLong,
+                    () => (string[]?)null,
+                    () =>
+                    {
+                        var rawLines = source.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Split('\n');
+                        var tooManyLines = rawLines.Length > MaxLineCount;
+                        Guard.When(tooManyLines, () => errors.Add(new(MaxLineCount + 1, $"Слишком много строк ({rawLines.Length}, максимум {MaxLineCount}).")));
+                        return tooManyLines ? null : rawLines;
+                    });
+            });
+    }
 
-        var normalized = source.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
-        var rawLines = normalized.Split('\n');
-        if (rawLines.Length > MaxLineCount)
-        {
-            errors.Add(new(MaxLineCount + 1, $"Слишком много строк ({rawLines.Length}, максимум {MaxLineCount})."));
-            return new(false, errors);
-        }
-
+    private static DslValidationResultDto ParseLines(
+        string[] rawLines,
+        IReadOnlyDictionary<string, CommandDefinitionDto>? definedCommands,
+        List<DslValidationErrorDto> errors)
+    {
         var draft = new DslRuleDraft();
         var context = new DslParseContext(definedCommands, errors);
         var activeStatements = 0;
 
-        for (var i = 0; i < rawLines.Length; i++)
+        foreach (var (lineNum, lineWithoutComment) in rawLines
+            .Select((raw, i) => (LineNum: i + 1, Text: StripComment(raw).Trim()))
+            .Where(entry => entry.Text.Length > 0))
         {
-            var lineNum = i + 1;
-            var lineWithoutComment = StripComment(rawLines[i]).Trim();
-            if (lineWithoutComment.Length == 0)
-                continue;
-
             var badChar = FindForbiddenCharacter(lineWithoutComment);
-            if (badChar is { } ch)
+            Guard.When(badChar is not null, () =>
+                errors.Add(new(lineNum, $"Недопустимый символ '{badChar}'. Разрешены только латинские буквы, цифры, '_', '-', '..', ',', '=', '->', '[' и ']'.")));
+            Guard.When(badChar is null, () =>
             {
-                errors.Add(new(lineNum, $"Недопустимый символ '{ch}'. Разрешены только латинские буквы, цифры, '_', '-', '..', ',', '=', '->', '[' и ']'."));
-                continue;
-            }
-
-            activeStatements++;
-            ParseStatement(lineNum, lineWithoutComment, draft, context);
+                activeStatements++;
+                StatementParsers.First(parser => parser.Matches(lineWithoutComment)).Parse(lineNum, lineWithoutComment, draft, context);
+            });
         }
 
-        if (activeStatements == 0 && errors.Count == 0)
-            errors.Add(new(1, "DSL не содержит ни одного активного правила."));
+        Guard.When(activeStatements == 0 && errors.Count == 0, () => errors.Add(new(1, "DSL не содержит ни одного активного правила.")));
 
         var candidate = draft.Build();
         ValidateSemantics(candidate, definedCommands, errors);
 
-        if (errors.Count > 0)
-            return new(false, errors);
-
-        return new(true, errors, candidate, Format(candidate));
+        return errors.Count > 0
+            ? new(false, errors)
+            : new(true, errors, candidate, Format(candidate));
     }
 
     public static string Format(GameRulesSnapshotDto rules)
@@ -159,15 +186,13 @@ public static class GameRulesDsl
         sb.Append("rule burn_fuel = ").AppendLine(rules.BurnFuel ? "on" : "off");
         sb.Append("rule follow_heading = ").AppendLine(rules.FollowHeading ? "on" : "off");
         sb.Append("rule check_collisions = ").AppendLine(rules.CheckCollisions ? "on" : "off");
-        if (rules.FieldBounds is { } bounds)
-            sb.Append($"rule field_bounds = [{bounds.MinX}..{bounds.MaxX}, {bounds.MinY}..{bounds.MaxY}]").AppendLine();
-        else
-            sb.AppendLine("rule field_bounds = off");
+        var boundsText = rules.FieldBounds is { } bounds
+            ? $"[{bounds.MinX}..{bounds.MaxX}, {bounds.MinY}..{bounds.MaxY}]"
+            : "off";
+        sb.Append("rule field_bounds = ").AppendLine(boundsText);
 
-        if (rules.MaxStep is { } maxStep)
-            sb.Append($"rule max_step = {maxStep}").AppendLine();
-        else
-            sb.AppendLine("rule max_step = off");
+        var maxStepText = rules.MaxStep is { } maxStep ? maxStep.ToString() : "off";
+        sb.Append("rule max_step = ").AppendLine(maxStepText);
 
         var commandsText = rules.AllowedCommands is { Count: > 0 }
             ? string.Join(", ", rules.AllowedCommands)
@@ -179,15 +204,8 @@ public static class GameRulesDsl
         return sb.ToString();
     }
 
-    private static char? FindForbiddenCharacter(string text)
-    {
-        foreach (var ch in text)
-        {
-            if (!IsAllowedCharacter(ch))
-                return ch;
-        }
-        return null;
-    }
+    private static char? FindForbiddenCharacter(string text) =>
+        text.Where(ch => !IsAllowedCharacter(ch)).Select(ch => (char?)ch).FirstOrDefault();
 
     private static string StripComment(string line)
     {
@@ -195,76 +213,50 @@ public static class GameRulesDsl
         return hash >= 0 ? line[..hash] : line;
     }
 
-    private static void ParseStatement(int line, string text, DslRuleDraft draft, DslParseContext context)
+    private static void ParseRuleAssignment(int line, string text, DslRuleDraft draft, DslParseContext context)
     {
-        if (text.StartsWith("allow", StringComparison.OrdinalIgnoreCase) &&
-            (text.Length == 5 || char.IsWhiteSpace(text[5]) || text[5] == '['))
-        {
-            ApplyDirective(line, "allowed_commands", text[5..].Trim(), draft, context);
-            return;
-        }
-
-        if (text.StartsWith("when", StringComparison.OrdinalIgnoreCase) &&
-            (text.Length == 4 || char.IsWhiteSpace(text[4])))
-        {
-            ParseWhenStatement(line, text[4..].Trim(), draft, context);
-            return;
-        }
-
         var body = text.StartsWith("rule", StringComparison.OrdinalIgnoreCase) &&
                    text.Length > 4 && char.IsWhiteSpace(text[4])
             ? text[5..].Trim()
             : text;
 
         var eq = body.IndexOf('=');
-        if (eq <= 0)
+        Guard.When(eq <= 0, () =>
+            context.Errors.Add(new(line, "Ожидалась конструкция вида 'rule <ключ> = <значение>', 'allow [...]' или 'when collision -> warn | damage N'.")));
+        Guard.When(eq > 0, () =>
         {
-            context.Errors.Add(new(line, "Ожидалась конструкция вида 'rule <ключ> = <значение>', 'allow [...]' или 'when collision -> warn | damage N'."));
-            return;
-        }
-
-        var key = body[..eq].Trim();
-        var rhs = body[(eq + 1)..].Trim();
-        if (!Directives.ContainsKey(key))
-        {
-            var available = string.Join(", ", Directives.Keys);
-            context.Errors.Add(new(line, $"Неизвестное правило '{key}'. Допустимые ключи: {available}."));
-            return;
-        }
-
-        ApplyDirective(line, key, rhs, draft, context);
+            var key = body[..eq].Trim();
+            var rhs = body[(eq + 1)..].Trim();
+            var known = Directives.ContainsKey(key);
+            Guard.When(!known, () =>
+                context.Errors.Add(new(line, $"Неизвестное правило '{key}'. Допустимые ключи: {string.Join(", ", Directives.Keys)}.")));
+            Guard.When(known, () => ApplyDirective(line, key, rhs, draft, context));
+        });
     }
 
     private static void ParseWhenStatement(int line, string rest, DslRuleDraft draft, DslParseContext context)
     {
         var arrow = rest.IndexOf("->", StringComparison.Ordinal);
-        if (arrow <= 0)
+        Guard.When(arrow <= 0, () =>
+            context.Errors.Add(new(line, "Ожидался синтаксис: 'when collision -> warn' или 'when collision -> damage <1..100>'.")));
+        Guard.When(arrow > 0, () =>
         {
-            context.Errors.Add(new(line, "Ожидался синтаксис: 'when collision -> warn' или 'when collision -> damage <1..100>'."));
-            return;
-        }
-
-        var trigger = rest[..arrow].Trim();
-        var action = rest[(arrow + 2)..].Trim();
-        if (!string.Equals(trigger, "collision", StringComparison.OrdinalIgnoreCase))
-        {
-            context.Errors.Add(new(line, $"Неизвестное событие '{trigger}'. Пока поддерживается только событие 'collision'."));
-            return;
-        }
-
-        ApplyDirective(line, "on_collision", action, draft, context);
+            var trigger = rest[..arrow].Trim();
+            var action = rest[(arrow + 2)..].Trim();
+            var isCollision = string.Equals(trigger, "collision", StringComparison.OrdinalIgnoreCase);
+            Guard.When(!isCollision, () =>
+                context.Errors.Add(new(line, $"Неизвестное событие '{trigger}'. Пока поддерживается только событие 'collision'.")));
+            Guard.When(isCollision, () => ApplyDirective(line, "on_collision", action, draft, context));
+        });
     }
 
     private static void ApplyDirective(int line, string key, string rhs, DslRuleDraft draft, DslParseContext context)
     {
         var directive = Directives[key];
-        if (!draft.SeenDirectives.Add(directive.CanonicalKey))
-        {
-            context.Errors.Add(new(line, $"Правило '{directive.CanonicalKey}' уже задано выше — дубликаты запрещены."));
-            return;
-        }
-
-        directive.Apply(line, rhs, draft, context);
+        var added = draft.SeenDirectives.Add(directive.CanonicalKey);
+        Guard.When(!added, () =>
+            context.Errors.Add(new(line, $"Правило '{directive.CanonicalKey}' уже задано выше — дубликаты запрещены.")));
+        Guard.When(added, () => directive.Apply(line, rhs, draft, context));
     }
 
     private static void ValidateSemantics(
@@ -272,8 +264,8 @@ public static class GameRulesDsl
         IReadOnlyDictionary<string, CommandDefinitionDto>? definedCommands,
         ICollection<DslValidationErrorDto> errors)
     {
-        if (rules.CollisionDamage is not null && !rules.CheckCollisions)
-            errors.Add(new(1, "Нельзя задать урон от столкновения ('damage'), когда 'check_collisions = off'."));
+        Guard.When(rules.CollisionDamage is not null && !rules.CheckCollisions, () =>
+            errors.Add(new(1, "Нельзя задать урон от столкновения ('damage'), когда 'check_collisions = off'.")));
 
         var coreErrors = new List<string>();
         GameRulePolicyCatalog.Validate(rules, definedCommands, coreErrors);
@@ -287,13 +279,10 @@ public static class GameRulesDsl
 
         public void Apply(int line, string rhs, DslRuleDraft draft, DslParseContext context)
         {
-            if (!BoolTokens.TryGetValue(rhs, out var parsed))
-            {
-                context.Errors.Add(new(line, $"Правило '{canonicalKey}' ожидает 'on' или 'off' (либо 'true'/'false'), получено '{rhs}'."));
-                return;
-            }
-
-            apply(draft, parsed);
+            var valid = BoolTokens.TryGetValue(rhs, out var parsed);
+            Guard.When(!valid, () =>
+                context.Errors.Add(new(line, $"Правило '{canonicalKey}' ожидает 'on' или 'off' (либо 'true'/'false'), получено '{rhs}'.")));
+            Guard.When(valid, () => apply(draft, parsed));
         }
     }
 
@@ -303,97 +292,81 @@ public static class GameRulesDsl
 
         public void Apply(int line, string rhs, DslRuleDraft draft, DslParseContext context)
         {
-            if (BoolTokens.TryGetValue(rhs, out var enabled) && !enabled ||
-                string.Equals(rhs, "none", StringComparison.OrdinalIgnoreCase))
-            {
-                draft.FieldBounds = null;
-                return;
-            }
-
-            if (TryParseRangeSyntax(rhs, out var bounds, out var error) ||
-                TryParseTupleSyntax(rhs, out bounds, out error))
-            {
-                draft.FieldBounds = bounds;
-                return;
-            }
-
-            context.Errors.Add(new(line, error ?? "Правило 'field_bounds' ожидает '[minX..maxX, minY..maxY]' или 'off'."));
+            var isDisabled = (BoolTokens.TryGetValue(rhs, out var enabled) && !enabled) ||
+                             string.Equals(rhs, "none", StringComparison.OrdinalIgnoreCase);
+            Guard.When(isDisabled, () => draft.FieldBounds = null);
+            Guard.When(!isDisabled, () => ApplyBounds(line, rhs, draft, context));
         }
 
-        private static bool TryParseRangeSyntax(string rhs, out GameBoundsDto? bounds, out string? error)
+        private static void ApplyBounds(int line, string rhs, DslRuleDraft draft, DslParseContext context)
         {
-            bounds = null;
-            error = null;
-            if (!rhs.StartsWith('[') || !rhs.EndsWith(']'))
-                return false;
-
-            var inner = rhs[1..^1].Trim();
-            var axes = inner.Split(',', StringSplitOptions.TrimEntries);
-            if (axes.Length != 2)
-            {
-                error = "Формат границ в квадратных скобках: '[minX..maxX, minY..maxY]', например '[-40..40, -25..25]'.";
-                return false;
-            }
-
-            var xParts = axes[0].Split("..", StringSplitOptions.TrimEntries);
-            var yParts = axes[1].Split("..", StringSplitOptions.TrimEntries);
-            if (xParts.Length != 2 || yParts.Length != 2 ||
-                !int.TryParse(xParts[0], out var minX) || !int.TryParse(xParts[1], out var maxX) ||
-                !int.TryParse(yParts[0], out var minY) || !int.TryParse(yParts[1], out var maxY))
-            {
-                error = "Координаты границ должны быть целыми числами вида '[minX..maxX, minY..maxY]'.";
-                return false;
-            }
-
-            return ValidateBoundsDomain(minX, maxX, minY, maxY, out bounds, out error);
+            var parsed = TryParseRangeSyntax(rhs) is { Bounds: not null } rangeResult
+                ? rangeResult
+                : TryParseTupleSyntax(rhs);
+            Guard.When(parsed.Bounds is not null, () => draft.FieldBounds = parsed.Bounds);
+            Guard.When(parsed.Bounds is null, () =>
+                context.Errors.Add(new(line, parsed.Error ?? "Правило 'field_bounds' ожидает '[minX..maxX, minY..maxY]' или 'off'.")));
         }
 
-        private static bool TryParseTupleSyntax(string rhs, out GameBoundsDto? bounds, out string? error)
+        private static (GameBoundsDto? Bounds, string? Error) TryParseRangeSyntax(string rhs)
         {
-            bounds = null;
-            error = null;
-            if (rhs.Contains("..", StringComparison.Ordinal) || rhs.StartsWith('[') || rhs.EndsWith(']'))
-                return false;
-
-            var parts = rhs.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            if (parts.Length != 4 ||
-                !int.TryParse(parts[0], out var minX) || !int.TryParse(parts[1], out var maxX) ||
-                !int.TryParse(parts[2], out var minY) || !int.TryParse(parts[3], out var maxY))
-            {
-                error = "Правило 'field_bounds' ожидает '[minX..maxX, minY..maxY]' или 4 целых числа 'minX, maxX, minY, maxY'.";
-                return false;
-            }
-
-            return ValidateBoundsDomain(minX, maxX, minY, maxY, out bounds, out error);
+            var isBracketed = rhs.StartsWith('[') && rhs.EndsWith(']');
+            return Guard.Match(
+                !isBracketed,
+                () => ((GameBoundsDto?)null, (string?)null),
+                () =>
+                {
+                    var axes = rhs[1..^1].Trim().Split(',', StringSplitOptions.TrimEntries);
+                    return axes.Length != 2
+                        ? ((GameBoundsDto?)null, "Формат границ в квадратных скобках: '[minX..maxX, minY..maxY]', например '[-40..40, -25..25]'.")
+                        : ParseAxisPairs(axes[0].Split("..", StringSplitOptions.TrimEntries), axes[1].Split("..", StringSplitOptions.TrimEntries));
+                });
         }
 
-        private static bool ValidateBoundsDomain(
-            int minX, int maxX, int minY, int maxY,
-            out GameBoundsDto? bounds, out string? error)
+        private static (GameBoundsDto? Bounds, string? Error) ParseAxisPairs(string[] xParts, string[] yParts)
         {
-            bounds = null;
-            error = null;
+            int minX = 0, maxX = 0, minY = 0, maxY = 0;
+            var parsed = xParts.Length == 2 && yParts.Length == 2
+                && int.TryParse(xParts[0], out minX) && int.TryParse(xParts[1], out maxX)
+                && int.TryParse(yParts[0], out minY) && int.TryParse(yParts[1], out maxY);
+            return parsed
+                ? ValidateBoundsDomain(minX, maxX, minY, maxY)
+                : ((GameBoundsDto?)null, "Координаты границ должны быть целыми числами вида '[minX..maxX, minY..maxY]'.");
+        }
 
-            if (minX < MinBoundCoord || maxX > MaxBoundCoord || minY < MinBoundCoord || maxY > MaxBoundCoord)
+        private static (GameBoundsDto? Bounds, string? Error) TryParseTupleSyntax(string rhs)
+        {
+            var skipTuple = rhs.Contains("..", StringComparison.Ordinal) || rhs.StartsWith('[') || rhs.EndsWith(']');
+            return Guard.Match(
+                skipTuple,
+                () => ((GameBoundsDto?)null, (string?)null),
+                () =>
+                {
+                    var parts = rhs.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                    int minX = 0, maxX = 0, minY = 0, maxY = 0;
+                    var parsed = parts.Length == 4
+                        && int.TryParse(parts[0], out minX) && int.TryParse(parts[1], out maxX)
+                        && int.TryParse(parts[2], out minY) && int.TryParse(parts[3], out maxY);
+                    return parsed
+                        ? ValidateBoundsDomain(minX, maxX, minY, maxY)
+                        : ((GameBoundsDto?)null, "Правило 'field_bounds' ожидает '[minX..maxX, minY..maxY]' или 4 целых числа 'minX, maxX, minY, maxY'.");
+                });
+        }
+
+        private static (GameBoundsDto? Bounds, string? Error) ValidateBoundsDomain(int minX, int maxX, int minY, int maxY)
+        {
+            var error = new (bool Invalid, string Message)[]
             {
-                error = $"Координаты поля должны быть в пределах [{MinBoundCoord}..{MaxBoundCoord}].";
-                return false;
-            }
+                (minX < MinBoundCoord || maxX > MaxBoundCoord || minY < MinBoundCoord || maxY > MaxBoundCoord,
+                    $"Координаты поля должны быть в пределах [{MinBoundCoord}..{MaxBoundCoord}]."),
+                (minX >= maxX || minY >= maxY, "Требуется minX < maxX и minY < maxY."),
+                (maxX - minX < MinArenaSpan || maxY - minY < MinArenaSpan,
+                    $"Минимальный размер арены по каждой оси — {MinArenaSpan} ед.")
+            }.Where(rule => rule.Invalid).Select(rule => rule.Message).FirstOrDefault();
 
-            if (minX >= maxX || minY >= maxY)
-            {
-                error = "Требуется minX < maxX и minY < maxY.";
-                return false;
-            }
-
-            if (maxX - minX < MinArenaSpan || maxY - minY < MinArenaSpan)
-            {
-                error = $"Минимальный размер арены по каждой оси — {MinArenaSpan} ед.";
-                return false;
-            }
-
-            bounds = new GameBoundsDto(minX, maxX, minY, maxY);
-            return true;
+            return error is not null
+                ? ((GameBoundsDto?)null, error)
+                : (new GameBoundsDto(minX, maxX, minY, maxY), (string?)null);
         }
     }
 
@@ -403,20 +376,16 @@ public static class GameRulesDsl
 
         public void Apply(int line, string rhs, DslRuleDraft draft, DslParseContext context)
         {
-            if (BoolTokens.TryGetValue(rhs, out var enabled) && !enabled ||
-                string.Equals(rhs, "none", StringComparison.OrdinalIgnoreCase))
+            var isDisabled = (BoolTokens.TryGetValue(rhs, out var enabled) && !enabled) ||
+                             string.Equals(rhs, "none", StringComparison.OrdinalIgnoreCase);
+            Guard.When(isDisabled, () => draft.MaxStep = null);
+            Guard.When(!isDisabled, () =>
             {
-                draft.MaxStep = null;
-                return;
-            }
-
-            if (!int.TryParse(rhs, out var step) || step < MinStepLimit || step > MaxStepLimit)
-            {
-                context.Errors.Add(new(line, $"Правило 'max_step' должно быть целым числом от {MinStepLimit} до {MaxStepLimit} (или 'off')."));
-                return;
-            }
-
-            draft.MaxStep = step;
+                var valid = int.TryParse(rhs, out var step) && step >= MinStepLimit && step <= MaxStepLimit;
+                Guard.When(valid, () => draft.MaxStep = step);
+                Guard.When(!valid, () =>
+                    context.Errors.Add(new(line, $"Правило 'max_step' должно быть целым числом от {MinStepLimit} до {MaxStepLimit} (или 'off').")));
+            });
         }
     }
 
@@ -426,61 +395,43 @@ public static class GameRulesDsl
 
         public void Apply(int line, string rhs, DslRuleDraft draft, DslParseContext context)
         {
-            var body = rhs;
-            if (rhs.StartsWith('[') && rhs.EndsWith(']'))
-                body = rhs[1..^1].Trim();
-            else if (rhs.Contains('[') || rhs.Contains(']'))
-            {
-                context.Errors.Add(new(line, "Непарные скобки в 'allow [...]'. Пример: allow [Move, Rotate, Fire]."));
-                return;
-            }
+            var bracketed = rhs.StartsWith('[') && rhs.EndsWith(']');
+            var unmatchedBrackets = !bracketed && (rhs.Contains('[') || rhs.Contains(']'));
+            var body = bracketed ? rhs[1..^1].Trim() : rhs;
 
-            if (body == "*")
-            {
-                draft.AllowedCommands = null;
-                return;
-            }
+            Guard.When(unmatchedBrackets, () =>
+                context.Errors.Add(new(line, "Непарные скобки в 'allow [...]'. Пример: allow [Move, Rotate, Fire].")));
+            Guard.When(!unmatchedBrackets && body == "*", () => draft.AllowedCommands = null);
+            Guard.When(!unmatchedBrackets && body != "*", () => ParseCommandList(line, body, draft, context));
+        }
 
-            if (string.IsNullOrWhiteSpace(body))
+        private static void ParseCommandList(int line, string body, DslRuleDraft draft, DslParseContext context)
+        {
+            var empty = string.IsNullOrWhiteSpace(body);
+            Guard.When(empty, () => context.Errors.Add(new(line, "Список разрешённых команд не может быть пустым.")));
+            Guard.When(!empty, () =>
             {
-                context.Errors.Add(new(line, "Список разрешённых команд не может быть пустым."));
-                return;
-            }
+                var items = body.Split(',', StringSplitOptions.TrimEntries);
+                var hasBlank = items.Any(string.IsNullOrWhiteSpace);
+                Guard.When(hasBlank, () => context.Errors.Add(new(line, "Пустое имя команды или лишняя запятая в списке команд.")));
+                Guard.When(!hasBlank, () => ValidateCommandItems(line, items, draft, context));
+            });
+        }
 
-            var items = body.Split(',', StringSplitOptions.TrimEntries);
-            if (items.Any(string.IsNullOrWhiteSpace))
-            {
-                context.Errors.Add(new(line, "Пустое имя команды или лишняя запятая в списке команд."));
-                return;
-            }
-
-            var unique = new List<string>();
+        private static void ValidateCommandItems(int line, string[] items, DslRuleDraft draft, DslParseContext context)
+        {
             var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var item in items)
-            {
-                if (item.Contains(' ', StringComparison.Ordinal))
-                {
-                    context.Errors.Add(new(line, $"Команды нужно разделять запятыми, найдено '{item}'."));
-                    return;
-                }
+            var error = items
+                .Select(item =>
+                    item.Contains(' ', StringComparison.Ordinal) ? $"Команды нужно разделять запятыми, найдено '{item}'." :
+                    !seen.Add(item) ? $"Дубликат команды '{item}' в списке разрешённых команд." :
+                    context.DefinedCommands is not null && !context.DefinedCommands.ContainsKey(item)
+                        ? $"Неизвестная команда '{item}'. Доступные команды: {string.Join(", ", context.DefinedCommands.Keys)}."
+                        : null)
+                .FirstOrDefault(msg => msg is not null);
 
-                if (!seen.Add(item))
-                {
-                    context.Errors.Add(new(line, $"Дубликат команды '{item}' в списке разрешённых команд."));
-                    return;
-                }
-
-                if (context.DefinedCommands is not null && !context.DefinedCommands.ContainsKey(item))
-                {
-                    var known = string.Join(", ", context.DefinedCommands.Keys);
-                    context.Errors.Add(new(line, $"Неизвестная команда '{item}'. Доступные команды: {known}."));
-                    return;
-                }
-
-                unique.Add(item);
-            }
-
-            draft.AllowedCommands = unique;
+            Guard.When(error is not null, () => context.Errors.Add(new(line, error!)));
+            Guard.When(error is null, () => draft.AllowedCommands = items);
         }
     }
 
@@ -490,23 +441,23 @@ public static class GameRulesDsl
 
         public void Apply(int line, string rhs, DslRuleDraft draft, DslParseContext context)
         {
-            if (string.Equals(rhs, "warn", StringComparison.OrdinalIgnoreCase))
-            {
-                draft.CollisionDamage = null;
-                return;
-            }
+            var isWarn = string.Equals(rhs, "warn", StringComparison.OrdinalIgnoreCase);
+            Guard.When(isWarn, () => draft.CollisionDamage = null);
+            Guard.When(!isWarn, () => ApplyDamage(line, rhs, draft, context));
+        }
 
+        private static void ApplyDamage(int line, string rhs, DslRuleDraft draft, DslParseContext context)
+        {
             var parts = rhs.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            if (parts.Length == 2 &&
-                string.Equals(parts[0], "damage", StringComparison.OrdinalIgnoreCase) &&
-                int.TryParse(parts[1], out var dmg) &&
-                dmg >= MinCollisionDamage && dmg <= MaxCollisionDamage)
-            {
-                draft.CollisionDamage = dmg;
-                return;
-            }
+            int dmg = 0;
+            var valid = parts.Length == 2
+                && string.Equals(parts[0], "damage", StringComparison.OrdinalIgnoreCase)
+                && int.TryParse(parts[1], out dmg)
+                && dmg >= MinCollisionDamage && dmg <= MaxCollisionDamage;
 
-            context.Errors.Add(new(line, $"Действие при столкновении ожидает 'warn' или 'damage <{MinCollisionDamage}..{MaxCollisionDamage}>'."));
+            Guard.When(valid, () => draft.CollisionDamage = dmg);
+            Guard.When(!valid, () =>
+                context.Errors.Add(new(line, $"Действие при столкновении ожидает 'warn' или 'damage <{MinCollisionDamage}..{MaxCollisionDamage}>'.")));
         }
     }
 }

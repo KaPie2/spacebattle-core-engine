@@ -13,24 +13,14 @@ public class SpatialGrid : ISpatialGrid
 
     public SpatialGrid(int cellSize = DefaultCellSize)
     {
-        if (cellSize <= 0)
-        {
-            throw new ArgumentException("Cell size must be positive", nameof(cellSize));
-        }
-
+        Guard.Require(cellSize > 0, () => new ArgumentException("Cell size must be positive", nameof(cellSize)));
         CellSize = cellSize;
     }
 
     public GridPoint GetCell(NVector? position)
     {
-        if (position is null)
-        {
-            throw new ArgumentNullException(nameof(position));
-        }
-        if (position.Size < MinVectorDimensions)
-        {
-            throw new ArgumentException("Position must have at least 2 dimensions", nameof(position));
-        }
+        ArgumentNullException.ThrowIfNull(position);
+        Guard.Require(position.Size >= MinVectorDimensions, () => new ArgumentException("Position must have at least 2 dimensions", nameof(position)));
 
         int cellX = (int)Math.Floor((double)position[0] / CellSize);
         int cellY = (int)Math.Floor((double)position[1] / CellSize);
@@ -39,18 +29,11 @@ public class SpatialGrid : ISpatialGrid
 
     public IEnumerable<GridPoint> GetRayCells(NVector? start, NVector? velocity)
     {
-        if (start is null)
-        {
-            throw new ArgumentNullException(nameof(start));
-        }
-        if (velocity is null)
-        {
-            throw new ArgumentNullException(nameof(velocity));
-        }
-        if (start.Size < MinVectorDimensions || velocity.Size < MinVectorDimensions)
-        {
-            throw new ArgumentException("Vectors must have at least 2 dimensions");
-        }
+        ArgumentNullException.ThrowIfNull(start);
+        ArgumentNullException.ThrowIfNull(velocity);
+        Guard.Require(
+            start.Size >= MinVectorDimensions && velocity.Size >= MinVectorDimensions,
+            () => new ArgumentException("Vectors must have at least 2 dimensions"));
 
         var x0 = start[0];
         var y0 = start[1];
@@ -80,16 +63,11 @@ public class SpatialGrid : ISpatialGrid
         while (curX != endCellX || curY != endCellY)
         {
             int e2 = 2 * err;
-            if (e2 > -dy)
-            {
-                err -= dy;
-                curX += sx;
-            }
-            if (e2 < dx)
-            {
-                err += dx;
-                curY += sy;
-            }
+            int stepX = e2 > -dy ? 1 : 0;
+            int stepY = e2 < dx ? 1 : 0;
+            err += (stepY * dx) - (stepX * dy);
+            curX += stepX * sx;
+            curY += stepY * sy;
             cells.Add(new GridPoint(curX, curY));
         }
 
@@ -98,11 +76,7 @@ public class SpatialGrid : ISpatialGrid
 
     public void Add(IMovingObject? obj)
     {
-        if (obj is null)
-        {
-            throw new ArgumentNullException(nameof(obj));
-        }
-
+        ArgumentNullException.ThrowIfNull(obj);
         Remove(obj);
 
         var cells = GetRayCells(obj.Position, obj.Velocity).ToHashSet();
@@ -110,68 +84,57 @@ public class SpatialGrid : ISpatialGrid
 
         foreach (var cell in cells)
         {
-            if (!_grid.TryGetValue(cell, out var list))
-            {
-                list = new HashSet<IMovingObject>(ReferenceEqualityComparer.Instance);
-                _grid[cell] = list;
-            }
+            var list = GetOrCreateBucket(cell);
             list.Add(obj);
         }
     }
 
+    private HashSet<IMovingObject> GetOrCreateBucket(GridPoint cell)
+    {
+        return _grid.TryGetValue(cell, out var existing)
+            ? existing
+            : (_grid[cell] = new HashSet<IMovingObject>(ReferenceEqualityComparer.Instance));
+    }
+
     public void Remove(IMovingObject? obj)
     {
-        if (obj is null)
-        {
-            throw new ArgumentNullException(nameof(obj));
-        }
+        ArgumentNullException.ThrowIfNull(obj);
+        Guard.When(_objectCells.TryGetValue(obj, out var cells), () => RemoveFromCells(obj, cells!));
+    }
 
-        if (_objectCells.TryGetValue(obj, out var cells))
+    private void RemoveFromCells(IMovingObject obj, HashSet<GridPoint> cells)
+    {
+        foreach (var cell in cells)
         {
-            foreach (var cell in cells)
+            Guard.When(_grid.TryGetValue(cell, out var list), () =>
             {
-                if (_grid.TryGetValue(cell, out var list))
-                {
-                    list.Remove(obj);
-                    if (list.Count == 0)
-                    {
-                        _grid.Remove(cell);
-                    }
-                }
-            }
-            _objectCells.Remove(obj);
+                list!.Remove(obj);
+                Guard.When(list.Count == 0, () => _grid.Remove(cell));
+            });
         }
+        _objectCells.Remove(obj);
     }
 
     public IReadOnlyCollection<IMovingObject> GetCandidates(IMovingObject? obj)
     {
-        if (obj is null)
-        {
-            throw new ArgumentNullException(nameof(obj));
-        }
+        ArgumentNullException.ThrowIfNull(obj);
 
         var candidates = new HashSet<IMovingObject>(ReferenceEqualityComparer.Instance);
-        var cells = GetRayCells(obj.Position, obj.Velocity);
+        var neighborOffsets =
+            from cell in GetRayCells(obj.Position, obj.Velocity)
+            from dx in Enumerable.Range(NeighborOffsetMin, NeighborOffsetMax - NeighborOffsetMin + 1)
+            from dy in Enumerable.Range(NeighborOffsetMin, NeighborOffsetMax - NeighborOffsetMin + 1)
+            select new GridPoint(cell.X + dx, cell.Y + dy);
 
-        foreach (var cell in cells)
+        foreach (var neighbor in neighborOffsets)
         {
-            for (int dx = NeighborOffsetMin; dx <= NeighborOffsetMax; dx++)
+            Guard.When(_grid.TryGetValue(neighbor, out var list), () =>
             {
-                for (int dy = NeighborOffsetMin; dy <= NeighborOffsetMax; dy++)
+                foreach (var other in list!.Where(other => !ReferenceEquals(other, obj)))
                 {
-                    var neighbor = new GridPoint(cell.X + dx, cell.Y + dy);
-                    if (_grid.TryGetValue(neighbor, out var list))
-                    {
-                        foreach (var other in list)
-                        {
-                            if (!ReferenceEquals(other, obj))
-                            {
-                                candidates.Add(other);
-                            }
-                        }
-                    }
+                    candidates.Add(other);
                 }
-            }
+            });
         }
 
         return candidates;

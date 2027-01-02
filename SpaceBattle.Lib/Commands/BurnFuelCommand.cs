@@ -11,10 +11,8 @@ public class BurnFuelCommand : ICommand
 
     public void Execute()
     {
-        if (_fuelable.FuelLevel < _fuelable.FuelConsumption)
-        {
-            throw new CommandException("Недостаточно топлива для выполнения маневра.");
-        }
+        Guard.Require(_fuelable.FuelLevel >= _fuelable.FuelConsumption,
+            () => new CommandException("Недостаточно топлива для выполнения маневра."));
 
         _fuelable.FuelLevel -= _fuelable.FuelConsumption;
     }

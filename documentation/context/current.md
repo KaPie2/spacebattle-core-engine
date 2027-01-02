@@ -1,5 +1,20 @@
 # Текущая передача контекста
 
+## Аудит кода и удаление `if` · refactor/audit-no-if · база `bd93236`
+
+На новой ветке `refactor/audit-no-if`, созданной от `feature/gameplay-fixes` (`bd93236`), проведён полный аудит кода ядра ([SpaceBattle.Lib](../../SpaceBattle.Lib)), HTTP-сервера ([SpaceBattle.Server](../../SpaceBattle.Server)) и клиентского интерфейса ([monitor.js](../../SpaceBattle.Server/wwwroot/monitor.js)):
+
+- **Удалены все операторы `if` в производственном коде (`0` совпадений по `SpaceBattle.Lib/`, `SpaceBattle.Server/*.cs`, `SpaceBattle.Server/**/*.cs` и `SpaceBattle.Server/wwwroot/monitor.js`)**:
+  - Применены паттерны ООП и декларативные конструкции: **State** (`ITransactionState` в [TransactionManager.cs](../../SpaceBattle.Lib/Transactions/TransactionManager.cs), `IRouteState` в [WorkerTransfers.cs](../../SpaceBattle.Lib/Server/Runtime/WorkerTransfers.cs), `IGameModeState` в [GameModeState.cs](../../SpaceBattle.Server/Modes/GameModeState.cs)), **Strategy** (`IDispatchMode` в [GameWorker.cs](../../SpaceBattle.Lib/Threading/GameWorker.cs)), **Chain-of-Responsibility / таблицы правил** (`GameRulesDsl`, `GameRulePolicyCatalog`, `CommandRequestValidator`, `BotOpponentDriver.DecisionChain`, `ERROR_BANNER_RULES`), диспетчеризация по словарям (`ReceiveByState`, `ApplyHandlers`, `RestoreHandlers`, `TelemetryFormatters`, `WS_HANDLERS`, `KEY_COMMANDS`) и внутренний helper [Flow.cs](../../SpaceBattle.Lib/Common/Flow.cs) (`Guard`).
+- **Исправлены выявленные при аудите дефекты**:
+  - В [Vector.cs](../../SpaceBattle.Lib/Geometry/Vector.cs) добавлены отсутствовавшие проверки на `null` в конструкторе `params int[]` и `operator +`.
+  - В [CommandSubmission.cs](../../SpaceBattle.Lib/Server/Submission/CommandSubmission.cs) резерв канала результата освобождается при сбое `Track`.
+  - В [ProxyResultStream.cs](../../SpaceBattle.Server/Migration/ProxyResultStream.cs) порядок перехвата исключений исправлен так, что `ChannelClosedException` обрабатывается до базового `InvalidOperationException`.
+- **Проверки (не закоммичены в Git)**:
+  - `dotnet test SpaceBattle.sln --configuration Release --nologo --collect "XPlat Code Coverage"`: **594/594** тестов прошли, `0` провалено, `0` пропущено.
+  - `py -3 scripts/check_coverage.py`: **PASSED** — `lines 5728/5894 (97.18%)`, `branches 2129/2311 (92.12%)`.
+  - `dotnet format SpaceBattle.sln --no-restore --verify-no-changes`, `node --check SpaceBattle.Server/wwwroot/monitor.js`, `py -3 scripts/check_harness.py` и `git diff --check`: exit `0`.
+
 ## К7 · feature/gameplay-fixes · база `21919e5`
 
 Закрыт пункт К7 ([ROADMAP](../../ROADMAP.md)) без использования `if` в подсистеме [CodeGeneration](../../SpaceBattle.Lib/CodeGeneration):

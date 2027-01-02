@@ -42,10 +42,8 @@ public sealed class WorkerSupervisor
 
         lock (_gate)
         {
-            if (_workers.ContainsKey(worker.WorkerId))
-            {
-                throw new ArgumentException($"Воркер '{worker.WorkerId}' уже зарегистрирован.", nameof(worker));
-            }
+            Guard.Reject(_workers.ContainsKey(worker.WorkerId),
+                () => new ArgumentException($"Воркер '{worker.WorkerId}' уже зарегистрирован.", nameof(worker)));
 
             _workers.Add(worker.WorkerId, worker);
             foreach (var gameId in worker.AssignedGames)
@@ -71,45 +69,41 @@ public sealed class WorkerSupervisor
 
         lock (_gate)
         {
-            if (!_workers.TryGetValue(workerId, out var current))
-            {
-                return false;
-            }
-
             // Живой (даже медленный/зависший) или штатно остановленный воркер не заменяется вторым владельцем.
-            if (current.IsAlive || !current.IsFaulted)
-            {
-                return false;
-            }
-
-            current.StopAndRevokeOwnership();
-
-            if (!_recoveryPending.TryGetValue(workerId, out var restoreQueue))
-            {
-                restoreQueue = current.DrainPendingCommands();
-                _recoveryPending.Add(workerId, restoreQueue);
-            }
-
-            var assigned = current.AssignedGames;
-            if (restoreQueue.Any(message => !assigned.Contains(message.GameId)))
-                throw new InvalidOperationException("Recovery backlog includes a game owned by a different worker.");
-            var replacement = _factory.CreateReplacement(current.WorkerId, assigned, restoreQueue);
-            try { replacement.Start(); }
-            catch
-            {
-                replacement.StopAndRevokeOwnership();
-                throw;
-            }
-
-            _workers[workerId] = replacement;
-            _recoveryPending.Remove(workerId);
-            foreach (var gameId in replacement.AssignedGames)
-            {
-                _router.ReplaceIfOwned(gameId, current, replacement);
-            }
-
-            return true;
+            return _workers.TryGetValue(workerId, out var current) && !current.IsAlive && current.IsFaulted &&
+                ReplaceFaultedLocked(workerId, current);
         }
+    }
+
+    private bool ReplaceFaultedLocked(string workerId, ISupervisedWorker current)
+    {
+        current.StopAndRevokeOwnership();
+
+        var restoreQueue = _recoveryPending.TryGetValue(workerId, out var saved)
+            ? saved
+            : (_recoveryPending[workerId] = current.DrainPendingCommands());
+
+        var assigned = current.AssignedGames;
+        Guard.Reject(
+            restoreQueue.Any(message => !assigned.Contains(message.GameId)),
+            () => new InvalidOperationException("Recovery backlog includes a game owned by a different worker."));
+
+        var replacement = _factory.CreateReplacement(current.WorkerId, assigned, restoreQueue);
+        try { replacement.Start(); }
+        catch
+        {
+            replacement.StopAndRevokeOwnership();
+            throw;
+        }
+
+        _workers[workerId] = replacement;
+        _recoveryPending.Remove(workerId);
+        foreach (var gameId in replacement.AssignedGames)
+        {
+            _router.ReplaceIfOwned(gameId, current, replacement);
+        }
+
+        return true;
     }
 
     public int RecoverFaultedWorkers()
@@ -120,15 +114,6 @@ public sealed class WorkerSupervisor
             workerIds = _workers.Keys.ToArray();
         }
 
-        int recovered = 0;
-        foreach (var id in workerIds)
-        {
-            if (TryRecoverFaultedWorker(id))
-            {
-                recovered++;
-            }
-        }
-
-        return recovered;
+        return workerIds.Count(TryRecoverFaultedWorker);
     }
 }

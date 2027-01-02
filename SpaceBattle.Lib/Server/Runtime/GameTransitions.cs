@@ -16,11 +16,11 @@ public sealed partial class GameServerRuntime
         ArgumentNullException.ThrowIfNull(change);
         lock (_lifecycle)
         {
-            if (!_receivers.TryGetValue(id, out var receiver))
-                throw new InvalidOperationException(SubmissionReasons.UnknownGame);
+            Guard.Require(_receivers.TryGetValue(id, out var receiver),
+                () => new InvalidOperationException(SubmissionReasons.UnknownGame));
             var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
             var command = new ChangeCommand<T>(change, completion);
-            receiver.Receive(command);
+            receiver!.Receive(command);
             _changes.Add(id, command);
             return completion.Task;
         }
@@ -43,11 +43,8 @@ public sealed partial class GameServerRuntime
             catch (Exception error) { _error = error; }
         }
 
-        public void Complete()
-        {
-            if (_error is null) completion.TrySetResult(_value);
-            else completion.TrySetException(_error);
-        }
+        public void Complete() =>
+            _ = _error is null ? completion.TrySetResult(_value) : completion.TrySetException(_error);
 
         public void Abort() => completion.TrySetException(new InvalidOperationException(SubmissionReasons.ServerStopped));
     }

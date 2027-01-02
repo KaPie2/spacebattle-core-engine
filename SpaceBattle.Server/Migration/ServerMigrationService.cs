@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using SpaceBattle.Lib;
 using SpaceBattle.Lib.Server;
 
 namespace SpaceBattle.Server;
@@ -52,8 +53,8 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
     public void EnsureSnapshotSafe()
     {
         lock (Gate)
-            if (_exporting.Count != 0 && !string.IsNullOrWhiteSpace(_options.SaveSnapshotPath))
-                throw new InvalidOperationException("Cannot save a server with an unresolved migration.");
+            Guard.Reject(_exporting.Count != 0 && !string.IsNullOrWhiteSpace(_options.SaveSnapshotPath),
+                () => new InvalidOperationException("Cannot save a server with an unresolved migration."));
     }
 
     public string? ExportTarget(string gameId)
@@ -64,34 +65,43 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
     public async Task<MigrationResult> TransferFromMonitorAsync(string gameId, string target)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
-        string? id = null;
+        var pendingId = ResolvePendingExportId(gameId, target);
+        return pendingId is not null
+            ? await ReconcileWithDeadlineAsync(pendingId)
+            : await StartFromMonitorAsync(gameId, target);
+    }
+
+    private string? ResolvePendingExportId(string gameId, string target)
+    {
         lock (Gate)
         {
-            if (_exporting.TryGetValue(gameId, out var pending))
-            {
-                if (pending.Target != target) throw new InvalidOperationException(SubmissionReasons.Migrating);
-                id = pending.Id;
-            }
+            var found = _exporting.TryGetValue(gameId, out var pending);
+            Guard.Reject(found && pending.Target != target, () => new InvalidOperationException(SubmissionReasons.Migrating));
+            return found ? pending.Id : null;
         }
+    }
 
-        if (id is null)
-        {
-            // Check the authenticated path before stopping the bot or closing command intake.
-            await _transport.QueryStatusAsync(target, Guid.NewGuid().ToString("N"), CancellationToken.None);
-            var result = await TransferAsync(gameId, target);
-            if (result.Status != MigrationStatus.Indeterminate) return result;
-            id = result.OperationId;
-        }
+    private async Task<MigrationResult> StartFromMonitorAsync(string gameId, string target)
+    {
+        // Check the authenticated path before stopping the bot or closing command intake.
+        await _transport.QueryStatusAsync(target, Guid.NewGuid().ToString("N"), CancellationToken.None);
+        var result = await TransferAsync(gameId, target);
+        return result.Status != MigrationStatus.Indeterminate
+            ? result
+            : await ReconcileWithDeadlineAsync(result.OperationId);
+    }
 
+    private async Task<MigrationResult> ReconcileWithDeadlineAsync(string operationId)
+    {
         using var deadline = new CancellationTokenSource(_timeout);
-        return await _coordinator.ReconcileAsync(id, deadline.Token, _transport.QueryStatusAsync, retryMissing: true);
+        return await _coordinator.ReconcileAsync(operationId, deadline.Token, _transport.QueryStatusAsync, retryMissing: true);
     }
 
     public async Task<MigrationResult> TransferAsync(string gameId, string target)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(gameId);
         ArgumentException.ThrowIfNullOrWhiteSpace(target);
-        if (!_transport.HasPeer(target)) throw new ArgumentException("Unknown peer.");
+        Guard.Require(_transport.HasPeer(target), () => new ArgumentException("Unknown peer."));
         using var deadline = new CancellationTokenSource(_timeout);
         return await _coordinator.TransferAsync(gameId, target, deadline.Token);
     }
@@ -114,10 +124,10 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
         GameOptions game;
         lock (Gate)
         {
-            if (_stopping) throw new InvalidOperationException(SubmissionReasons.ServerStopped);
+            Guard.Reject(_stopping, () => new InvalidOperationException(SubmissionReasons.ServerStopped));
             game = _options.Games.SingleOrDefault(g => g.Id == gameId) ?? throw new KeyNotFoundException(gameId);
-            if (_runtime.IsChanging(gameId)) throw new InvalidOperationException(SubmissionReasons.ChangingGame);
-            if (!_exporting.TryAdd(gameId, (operationId, target))) throw new InvalidOperationException(SubmissionReasons.Migrating);
+            Guard.Reject(_runtime.IsChanging(gameId), () => new InvalidOperationException(SubmissionReasons.ChangingGame));
+            Guard.Require(_exporting.TryAdd(gameId, (operationId, target)), () => new InvalidOperationException(SubmissionReasons.Migrating));
         }
         var paused = false;
         GameModeSnapshotDto? mode = null;
@@ -137,9 +147,9 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
         {
             lock (Gate)
             {
-                if (paused) _runtime.FinishExport(gameId, operationId, false);
+                Guard.When(paused, () => _runtime.FinishExport(gameId, operationId, false));
                 _exporting.Remove(gameId);
-                if (mode is not null) _modes!.Resume(gameId);
+                Guard.When(mode is not null, () => _modes!.Resume(gameId));
             }
             throw;
         }
@@ -175,29 +185,39 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
         var fingerprint = SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(package));
         lock (Gate)
         {
-            if (_decisions.TryGetValue(id, out var previous))
-            {
-                if (previous.Ack.Status == RemoteAckStatus.Rejected) return previous.Ack;
-                return previous.Fingerprint.SequenceEqual(fingerprint)
-                    ? new(id, RemoteAckStatus.AlreadyAccepted)
-                    : new(id, RemoteAckStatus.Rejected, "OperationId has different content.");
-            }
-            RemoteMigrationAck ack;
-            try
-            {
-                package.ValidateFor(_options.ServerId);
-                if (_stopping || !_transport.HasPeer(package.SourceServerId) || _runtime.TryGet(package.GameId, out _))
-                    throw new InvalidOperationException("Destination unavailable, unknown peer or duplicate game.");
-                Activate(package);
-                ack = new(id, RemoteAckStatus.Accepted);
-            }
-            catch (Exception error) when (error is ArgumentException or InvalidOperationException or JsonException)
-            {
-                ack = new(id, RemoteAckStatus.Rejected, error.Message);
-            }
-            _decisions.Add(id, (fingerprint, ack));
-            return ack;
+            return _decisions.TryGetValue(id, out var previous)
+                ? DuplicateDecision(id, previous, fingerprint)
+                : AcceptNew(package, id, fingerprint);
         }
+    }
+
+    private static RemoteMigrationAck DuplicateDecision(
+        string id,
+        (byte[] Fingerprint, RemoteMigrationAck Ack) previous,
+        byte[] fingerprint) =>
+        previous.Ack.Status == RemoteAckStatus.Rejected
+            ? previous.Ack
+            : previous.Fingerprint.SequenceEqual(fingerprint)
+                ? new(id, RemoteAckStatus.AlreadyAccepted)
+                : new(id, RemoteAckStatus.Rejected, "OperationId has different content.");
+
+    private RemoteMigrationAck AcceptNew(GameMigrationPackage package, string id, byte[] fingerprint)
+    {
+        RemoteMigrationAck ack;
+        try
+        {
+            package.ValidateFor(_options.ServerId);
+            Guard.Reject(_stopping || !_transport.HasPeer(package.SourceServerId) || _runtime.TryGet(package.GameId, out _),
+                () => new InvalidOperationException("Destination unavailable, unknown peer or duplicate game."));
+            Activate(package);
+            ack = new(id, RemoteAckStatus.Accepted);
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or JsonException)
+        {
+            ack = new(id, RemoteAckStatus.Rejected, error.Message);
+        }
+        _decisions.Add(id, (fingerprint, ack));
+        return ack;
     }
 
     public IReadOnlyDictionary<string, string> PendingExports()
@@ -209,9 +229,11 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
     {
         lock (Gate)
         {
-            if (!_decisions.TryGetValue(operationId, out var decision)) return RemoteOperationLookupStatus.NotFound;
-            return decision.Ack.Status == RemoteAckStatus.Accepted
-                ? RemoteOperationLookupStatus.Completed : RemoteOperationLookupStatus.Rejected;
+            return !_decisions.TryGetValue(operationId, out var decision)
+                ? RemoteOperationLookupStatus.NotFound
+                : decision.Ack.Status == RemoteAckStatus.Accepted
+                    ? RemoteOperationLookupStatus.Completed
+                    : RemoteOperationLookupStatus.Rejected;
         }
     }
 
@@ -239,16 +261,16 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
         foreach (var item in package.State.Objects)
             validator.AddObject(item ?? throw new ArgumentException("Missing ship."));
         validator.ConfigureGamePolicy(package.State.Rules, package.State.Commands);
-        if (baseline is not null) validator.ConfigureSession(baseline);
+        Guard.When(baseline is not null, () => validator.ConfigureSession(baseline!));
         validator.EndGame();
         validator.EndServer();
-        if (!validator.IsValid) throw new ArgumentException(string.Join(" ", validator.Errors));
+        Guard.Require(validator.IsValid, () => new ArgumentException(string.Join(" ", validator.Errors)));
         var game = ServerRecoveryBootstrap.FromState(package.GameId, package.Generation, package.State);
         new GameServerOptions { Games = [game] }.Validate();
         var session = _games.Create(game, package.State.Rules, package.State.Commands) with { Publish = _games.Publish };
         try
         {
-            if (baseline is not null) _games.RestoreSession(game.Id, baseline);
+            Guard.When(baseline is not null, () => _games.RestoreSession(game.Id, baseline!));
             _runtime.ImportGame(session);
         }
         catch
@@ -266,10 +288,11 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
     {
         lock (Gate)
         {
-            if (_stopping) return new(false, SubmissionReasons.ServerStopped, request.CommandId);
             // Never proxy recursively. The local registry rejects games that have moved again.
-            return _submissions.Submit(new(request.GameId, request.Command, request.Arguments,
-                request.Generation, request.CommandId));
+            return _stopping
+                ? new(false, SubmissionReasons.ServerStopped, request.CommandId)
+                : _submissions.Submit(new(request.GameId, request.Command, request.Arguments,
+                    request.Generation, request.CommandId));
         }
     }
 
@@ -288,27 +311,40 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
         {
             lock (Gate)
             {
-                if (_stopping) return new(false, SubmissionReasons.ServerStopped);
-                if (!_runtime.TryGet(request.GameId, out _)) return new(false, SubmissionReasons.UnknownGame);
-                if (_exporting.ContainsKey(request.GameId)) return new(false, SubmissionReasons.Migrating);
-                if (request.Program is { } program && request.Command is null && _modes is not null)
-                    return _modes.StartProgram(request.GameId, program with { ResultChannelId = channel });
-                if (request.Command is not { } command || request.Program is not null || command.GameId != request.GameId)
-                    return new(false, SubmissionReasons.InvalidArguments);
-                var accepted = _submissions.Submit(command with { ResultChannelId = channel });
-                return new(accepted.Accepted, accepted.Reason, accepted.Accepted ? [command.CommandId!] : null);
+                return _stopping ? new(false, SubmissionReasons.ServerStopped) :
+                    !_runtime.TryGet(request.GameId, out _) ? new(false, SubmissionReasons.UnknownGame) :
+                    _exporting.ContainsKey(request.GameId) ? new(false, SubmissionReasons.Migrating) :
+                    request.Program is { } program && request.Command is null && _modes is not null
+                        ? _modes.StartProgram(request.GameId, program with { ResultChannelId = channel })
+                        : SubmitSingleProxyCommand(request, channel);
             }
         });
 
+    private GameProgramResponseDto SubmitSingleProxyCommand(ProxySubmission request, string? channel)
+    {
+        return Guard.Match(
+            request.Command is { } command && request.Program is null && command.GameId == request.GameId,
+            () =>
+            {
+                var commandWithChannel = request.Command! with { ResultChannelId = channel };
+                var accepted = _submissions.Submit(commandWithChannel);
+                return new GameProgramResponseDto(accepted.Accepted, accepted.Reason, accepted.Accepted ? [commandWithChannel.CommandId!] : null);
+            },
+            () => new GameProgramResponseDto(false, SubmissionReasons.InvalidArguments));
+    }
+
     public async Task<CommandAcceptedResponseDto> SubmitAsync(CommandRequestDto request)
     {
-        RemoteGameProxy? proxy;
+        RemoteGameProxy? proxy = null;
+        var localResponse = (CommandAcceptedResponseDto?)null;
         lock (Gate)
         {
-            if (_stopping) return new(false, SubmissionReasons.ServerStopped, request.CommandId);
-            if (string.IsNullOrWhiteSpace(request.GameId) || !_moved.TryGetValue(request.GameId, out proxy))
-                return _submissions.Submit(request);
+            localResponse = _stopping
+                ? new(false, SubmissionReasons.ServerStopped, request.CommandId)
+                : string.IsNullOrWhiteSpace(request.GameId) || !_moved.TryGetValue(request.GameId, out proxy)
+                    ? _submissions.Submit(request)
+                    : null;
         }
-        return await proxy.SubmitAsync(request);
+        return localResponse ?? await proxy!.SubmitAsync(request);
     }
 }

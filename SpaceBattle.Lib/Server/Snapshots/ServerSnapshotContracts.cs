@@ -56,8 +56,8 @@ public sealed record GameObjectSnapshotDto(
         static int[] Copy(NVector vector) => Enumerable.Range(0, vector.Size).Select(i => vector[i]).ToArray();
         var direction = (Angle)values["Angle"];
         var rotation = (Angle)values["AngleVelocity"];
-        if (direction.Denominator <= 0 || direction.Denominator != rotation.Denominator)
-            throw new InvalidOperationException("Direction and angular velocity require the same positive denominator.");
+        Guard.Require(direction.Denominator > 0 && direction.Denominator == rotation.Denominator,
+            () => new InvalidOperationException("Direction and angular velocity require the same positive denominator."));
         var health = values.TryGetValue("Health", out var rawHealth) ? (int)rawHealth : Ship.DefaultHealth;
         var maxHealth = values.TryGetValue("MaxHealth", out var rawMax) ? (int)rawMax : Ship.DefaultHealth;
         var hasCustomHealth = health != Ship.DefaultHealth || maxHealth != Ship.DefaultHealth;

@@ -28,9 +28,9 @@ public sealed partial class GameServerRuntime
     {
         lock (_lifecycle)
         {
-            if (_stoppedRoutes is null || _shutdown?.IsCompletedSuccessfully != true)
-                throw new InvalidOperationException("Routes require successful shutdown after startup.");
-            return new Dictionary<string, string>(_stoppedRoutes, StringComparer.Ordinal);
+            Guard.Require(_stoppedRoutes is not null && _shutdown?.IsCompletedSuccessfully == true,
+                () => new InvalidOperationException("Routes require successful shutdown after startup."));
+            return new Dictionary<string, string>(_stoppedRoutes!, StringComparer.Ordinal);
         }
     }
     private readonly Dictionary<string, TaskCompletionSource<TransferResult>> _transfers = new(StringComparer.Ordinal);
@@ -55,14 +55,19 @@ public sealed partial class GameServerRuntime
         lock (_lifecycle)
         {
             // Samples are advisory. A manual move, a completed command or shutdown wins the race.
-            if (!CanAccept) return false;
-            if (!_routes.TryGetValue(move.GameId, out var route) || route.Owner.Id != move.Source ||
-                route.Pending == 0 || route.Owner.BusyExecutors < route.Owner.ExecutorCount) return false;
+            var foundRoute = _routes.TryGetValue(move.GameId, out var route);
             var target = _workers.FirstOrDefault(worker => worker.Id == move.Target);
-            if (target is null || target == route.Owner || target.BusyExecutors >= target.ExecutorCount ||
-                target.Capacity - target.Pending < route.Pending ||
-                _routes.Values.Count(r => r.Owner == target && r.Pending > 0) >= target.ExecutorCount) return false;
-            transfer = route.Transfer(target, allowRunning: false);
+            var eligible = CanAccept
+                && foundRoute
+                && route!.Owner.Id == move.Source
+                && route.Pending > 0
+                && route.Owner.BusyExecutors >= route.Owner.ExecutorCount
+                && target is not null
+                && target != route.Owner
+                && target.BusyExecutors < target.ExecutorCount
+                && target.Capacity - target.Pending >= route.Pending
+                && _routes.Values.Count(r => r.Owner == target && r.Pending > 0) < target.ExecutorCount;
+            transfer = Guard.Match(eligible, () => route!.Transfer(target!, allowRunning: false), () => Task.FromResult(TransferResult.Stopped));
         }
         return await transfer.ConfigureAwait(false) == TransferResult.Transferred;
     }
@@ -71,10 +76,15 @@ public sealed partial class GameServerRuntime
     {
         lock (_lifecycle)
         {
-            if (!CanAccept) return Task.FromResult(TransferResult.Stopped);
-            if (!_routes.TryGetValue(gameId, out var route)) return Task.FromResult(TransferResult.UnknownGame);
+            var foundRoute = _routes.TryGetValue(gameId, out var route);
             var target = _workers.FirstOrDefault(w => w.Id == targetWorkerId);
-            return target is null ? Task.FromResult(TransferResult.UnknownWorker) : route.Transfer(target, allowRunning: true);
+            return !CanAccept
+                ? Task.FromResult(TransferResult.Stopped)
+                : !foundRoute
+                    ? Task.FromResult(TransferResult.UnknownGame)
+                    : target is null
+                        ? Task.FromResult(TransferResult.UnknownWorker)
+                        : route!.Transfer(target, allowRunning: true);
         }
     }
 
@@ -123,10 +133,13 @@ public sealed partial class GameServerRuntime
 
         public bool TryEnqueue(GameCommandMessage message)
         {
-            if (!CanReceive || !_state.Deliver(this, Track(message))) return false;
-            Owner.Charge(1);
-            _unfinished.Enqueue(message);
-            return true;
+            var accepted = CanReceive && _state.Deliver(this, Track(message));
+            Guard.When(accepted, () =>
+            {
+                Owner.Charge(1);
+                _unfinished.Enqueue(message);
+            });
+            return accepted;
         }
 
         private sealed class PendingCommand(GameProxy route, ICommand command) : ICommand
@@ -136,26 +149,29 @@ public sealed partial class GameServerRuntime
 
         private void Execute(ICommand command)
         {
-            lock (server._lifecycle)
-                if (Owner.IsFaulted) return;
-            try { CommandExecution.Execute(command, handler); }
-            finally
+            bool faulted;
+            lock (server._lifecycle) faulted = Owner.IsFaulted;
+            Guard.When(!faulted, () =>
             {
-                try { session.Publish?.Invoke(Id); }
+                try { CommandExecution.Execute(command, handler); }
                 finally
                 {
-                    lock (server._lifecycle)
+                    try { session.Publish?.Invoke(Id); }
+                    finally
                     {
-                        _unfinished.Dequeue();
-                        Owner.Charge(-1);
-                        if (command is IChange change)
+                        lock (server._lifecycle)
                         {
-                            server._changes.Remove(Id);
-                            change.Complete();
+                            _unfinished.Dequeue();
+                            Owner.Charge(-1);
+                            Guard.When(command is IChange, () =>
+                            {
+                                server._changes.Remove(Id);
+                                ((IChange)command).Complete();
+                            });
                         }
                     }
                 }
-            }
+            });
         }
 
         public Task<TransferResult> Transfer(WorkerHost target, bool allowRunning) =>
@@ -163,23 +179,14 @@ public sealed partial class GameServerRuntime
             Owner.IsFaulted || target.IsFaulted ? Task.FromResult(TransferResult.Stopped)
                 : _state.Transfer(this, target, allowRunning);
 
-        public void WorkerFailed(WorkerHost failed)
-        {
-            if (_state is not Moving moving) return;
-            if (Owner == failed)
-            {
-                _state = new Assigned();
-                server._transfers.Remove(Id, out var transfer);
-                transfer!.SetResult(TransferResult.Stopped);
-            }
-            else if (moving.OfferedTo == failed) RollBack(moving, TransferResult.Stopped);
-        }
+        public void WorkerFailed(WorkerHost failed) => _state.WorkerFailed(this, failed);
 
         private interface IRouteState
         {
             bool HasRoom => true;
             bool Deliver(GameProxy route, GameCommandMessage message);
             Task<TransferResult> Transfer(GameProxy route, WorkerHost target, bool allowRunning);
+            void WorkerFailed(GameProxy route, WorkerHost failed) { }
         }
 
         private sealed class Assigned : IRouteState
@@ -187,11 +194,10 @@ public sealed partial class GameServerRuntime
             public bool Deliver(GameProxy route, GameCommandMessage message) =>
                 route.Owner.Dispatcher.TryEnqueue(message);
 
-            public Task<TransferResult> Transfer(GameProxy route, WorkerHost target, bool allowRunning)
-            {
-                if (route.Owner == target) return Task.FromResult(TransferResult.AlreadyAssigned);
-                return route.Begin(target, allowRunning);
-            }
+            public Task<TransferResult> Transfer(GameProxy route, WorkerHost target, bool allowRunning) =>
+                route.Owner == target
+                    ? Task.FromResult(TransferResult.AlreadyAssigned)
+                    : route.Begin(target, allowRunning);
         }
 
         private sealed class Moving(int capacity) : IRouteState
@@ -202,41 +208,66 @@ public sealed partial class GameServerRuntime
 
             public bool Deliver(GameProxy route, GameCommandMessage message)
             {
-                if (Late.Count >= capacity) return false;
-                Late.Enqueue(message.Command);
-                return true;
+                var hasCapacity = Late.Count < capacity;
+                Guard.When(hasCapacity, () => Late.Enqueue(message.Command));
+                return hasCapacity;
             }
 
             public Task<TransferResult> Transfer(GameProxy route, WorkerHost target, bool allowRunning) =>
                 Task.FromResult(TransferResult.InProgress);
+
+            public void WorkerFailed(GameProxy route, WorkerHost failed)
+            {
+                var ownerFailed = route.Owner == failed;
+                Guard.When(ownerFailed, () =>
+                {
+                    route._state = new Assigned();
+                    route.CompleteTransfer(TransferResult.Stopped);
+                });
+                Guard.When(!ownerFailed && OfferedTo == failed, () => route.RollBack(this, TransferResult.Stopped));
+            }
+        }
+
+        private bool IsActiveTransfer(Moving moving) =>
+            _state == moving && server._transfers.ContainsKey(Id);
+
+        private void CompleteTransfer(TransferResult result)
+        {
+            server._transfers.Remove(Id, out var transfer);
+            transfer!.SetResult(result);
         }
 
         private Task<TransferResult> Begin(WorkerHost target, bool allowRunning)
         {
             // Imported games can outnumber the initial set. Reserve one control per active handoff.
-            if (server._transfers.Count >= server._controlCapacity) return Task.FromResult(TransferResult.InProgress);
             var moving = new Moving(server._lateCommandCapacity);
             // Admission and Offer both take _lifecycle, so neither can pass this marker before Moving is set.
-            if (!Owner.Dispatcher.TryRequestRelease(Id, allowRunning, () => Offer(target, moving)))
-                return Task.FromResult(TransferResult.InProgress);
-            var completion = new TaskCompletionSource<TransferResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-            server._transfers.Add(Id, completion);
-            _state = moving;
-            return completion.Task;
+            return Guard.Match(
+                server._transfers.Count < server._controlCapacity
+                    && Owner.Dispatcher.TryRequestRelease(Id, allowRunning, () => Offer(target, moving)),
+                () =>
+                {
+                    var completion = new TaskCompletionSource<TransferResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    server._transfers.Add(Id, completion);
+                    _state = moving;
+                    return completion.Task;
+                },
+                () => Task.FromResult(TransferResult.InProgress));
         }
 
         private void Offer(WorkerHost target, Moving moving)
         {
             lock (server._lifecycle)
             {
-                if (_state != moving || !server._transfers.ContainsKey(Id)) return;
-                if (target.IsFaulted)
+                Guard.When(IsActiveTransfer(moving), () =>
                 {
-                    RollBack(moving, TransferResult.Stopped);
-                    return;
-                }
-                moving.OfferedTo = target;
-                target.Dispatcher.Post(Id, () => Accept(target, moving));
+                    Guard.When(target.IsFaulted, () => RollBack(moving, TransferResult.Stopped));
+                    Guard.When(!target.IsFaulted, () =>
+                    {
+                        moving.OfferedTo = target;
+                        target.Dispatcher.Post(Id, () => Accept(target, moving));
+                    });
+                });
             }
         }
 
@@ -244,14 +275,13 @@ public sealed partial class GameServerRuntime
         {
             lock (server._lifecycle)
             {
-                if (_state != moving || !server._transfers.ContainsKey(Id)) return;
-                // Recheck on the destination dispatcher: late messages can increase the required quota.
-                if (target.Capacity - target.Pending < Math.Max(1, Pending))
+                Guard.When(IsActiveTransfer(moving), () =>
                 {
-                    RollBack(moving, TransferResult.TargetFull);
-                    return;
-                }
-                Install(target, moving, TransferResult.Transferred);
+                    // Recheck on the destination dispatcher: late messages can increase the required quota.
+                    var hasQuota = target.Capacity - target.Pending >= Math.Max(1, Pending);
+                    Guard.When(!hasQuota, () => RollBack(moving, TransferResult.TargetFull));
+                    Guard.When(hasQuota, () => Install(target, moving, TransferResult.Transferred));
+                });
             }
         }
 
@@ -265,7 +295,7 @@ public sealed partial class GameServerRuntime
         {
             lock (server._lifecycle)
             {
-                if (_state == moving && server._transfers.ContainsKey(Id)) Install(Owner, moving, reason);
+                Guard.When(IsActiveTransfer(moving), () => Install(Owner, moving, reason));
             }
         }
 
@@ -278,8 +308,7 @@ public sealed partial class GameServerRuntime
             destination.Charge(Pending);
             Owner = destination;
             _state = new Assigned();
-            server._transfers.Remove(Id, out var completion);
-            completion!.SetResult(result);
+            CompleteTransfer(result);
         }
     }
 }

@@ -59,8 +59,8 @@ public sealed partial class GameServerRuntime
         public void RequestStop() => _state.RequestStop(this);
         public void MarkJoined()
         {
-            if (Pending != 0 && Failure is null)
-                MarkFaulted(new InvalidOperationException($"{Id} stopped with {Pending} unfinished commands."));
+            Guard.When(Pending != 0 && Failure is null,
+                () => MarkFaulted(new InvalidOperationException($"{Id} stopped with {Pending} unfinished commands.")));
             _state = _state.Joined();
         }
         public void MarkFaulted(Exception error) => _state = new Faulted(Failure ?? error);
@@ -78,16 +78,16 @@ public sealed partial class GameServerRuntime
         }
 
         // Never join under the runtime lock. A final command or failure callback can still need it.
-        public void JoinAndDispose()
-        {
-            if (_disposed) return;
-            _disposed = true;
-            _thread.JoinIfStarted();
-            _executors.Dispose();
-            while (Dispatcher.TryTakeCompletion(out var completion))
-                if (completion.Error is not null && Failure is null) _onFailure(this, completion.Error);
-            _inbox.Dispose();
-        }
+        public void JoinAndDispose() =>
+            Guard.When(!_disposed, () =>
+            {
+                _disposed = true;
+                _thread.JoinIfStarted();
+                _executors.Dispose();
+                while (Dispatcher.TryTakeCompletion(out var completion))
+                    Guard.When(completion.Error is not null && Failure is null, () => _onFailure(this, completion.Error!));
+                _inbox.Dispose();
+            });
 
         private abstract class State(LifecyclePhase phase)
         {
@@ -127,10 +127,8 @@ public sealed partial class GameServerRuntime
 
         private sealed class Stopping() : State(LifecyclePhase.Stopping)
         {
-            public override void AfterIteration(WorkerHost host)
-            {
-                if (host.Pending == 0) host._thread.StopImmediately();
-            }
+            public override void AfterIteration(WorkerHost host) =>
+                Guard.When(host.Pending == 0, () => host._thread.StopImmediately());
         }
 
         private sealed class Stopped() : State(LifecyclePhase.Stopped);

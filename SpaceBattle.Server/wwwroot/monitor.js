@@ -58,22 +58,23 @@ let exportsInProgress = {};
 let role = "observer";
 let accessCode = "";
 
+const when = (cond, fn) => (cond ? fn() : undefined);
+
 function setAccess(nextRole, code) {
     role = nextRole;
     accessCode = code;
-    if (code) sessionStorage.setItem("gameCode", code);
-    else sessionStorage.removeItem("gameCode");
+    code ? sessionStorage.setItem("gameCode", code) : sessionStorage.removeItem("gameCode");
     $("#role-name").textContent = { observer: "Наблюдатель", player: "Игрок", admin: "Админ" }[role];
     $("#role-logout").hidden = role === "observer";
     $("#role-open").textContent = role === "observer" ? "Войти по коду" : "Сменить роль";
     programmedQueue.length = 0;
-    if (modeDialog.open) modeDialog.close();
+    when(modeDialog.open, () => modeDialog.close());
     render();
 }
 
 async function lookupRole(code) {
     const response = await fetch("/monitor/role", { headers: { "X-Game-Code": code }, cache: "no-store" });
-    if (!response.ok) throw new Error();
+    when(!response.ok, () => { throw new Error(); });
     const result = await response.json();
     return ["admin", "player"].includes(result.role) ? result.role : "observer";
 }
@@ -83,10 +84,13 @@ async function submitAction(path, request) {
     const code = accessCode;
     headers.set("X-Game-Code", code);
     const response = await fetch(path, { ...request, headers });
-    if (response.status === 403 && code && await lookupRole(code) === "observer" && code === accessCode) {
-        setAccess("observer", "");
-        upsertLog("access", "Код устарел. Введите новый код сервера.", "bad");
-    }
+    await when(response.status === 403 && code, async () => {
+        const currentRole = await lookupRole(code).catch(() => "admin");
+        when(currentRole === "observer" && code === accessCode, () => {
+            setAccess("observer", "");
+            upsertLog("access", "Код устарел. Введите новый код сервера.", "bad");
+        });
+    });
     return response;
 }
 let wsConnected = false;
@@ -134,7 +138,7 @@ const STARS = Array.from({ length: 44 }, (_, i) => ({
 function el(tag, attrs = {}, text = null) {
     const node = document.createElementNS(SVG_NS, tag);
     for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
-    if (text !== null) node.textContent = text;
+    when(text !== null, () => { node.textContent = text; });
     return node;
 }
 
@@ -142,74 +146,62 @@ function commandLabel(command) {
     return COMMAND_TITLES[command] || command || "Команда";
 }
 
+const ERROR_BANNER_RULES = [
+    [() => !httpOk && !wsConnected, "Нет связи с сервером. Переподключение..."],
+    [() => !httpOk, "Сервер не отвечает. Повтор запроса..."],
+    [() => !wsConnected, "Канал результатов переподключается..."]
+];
+
 function updateErrorBanner() {
-    if (!httpOk && !wsConnected) {
-        errorBanner.hidden = false;
-        errorBanner.textContent = "Нет связи с сервером. Переподключение...";
-    } else if (!httpOk) {
-        errorBanner.hidden = false;
-        errorBanner.textContent = "Сервер не отвечает. Повтор запроса...";
-    } else if (!wsConnected) {
-        errorBanner.hidden = false;
-        errorBanner.textContent = "Канал результатов переподключается...";
-    } else {
-        errorBanner.hidden = true;
-        errorBanner.textContent = "";
-    }
+    const match = ERROR_BANNER_RULES.find(([predicate]) => predicate());
+    errorBanner.hidden = !match;
+    errorBanner.textContent = match ? match[1] : "";
 }
 
 function updateCollisionBanner(currentState) {
     const c = currentState?.collision;
-    if (!c) {
-        collisionBanner.hidden = true;
-        collisionBanner.textContent = "";
-        return;
-    }
-    collisionBanner.hidden = false;
-    collisionBanner.textContent = `Столкновение: ${c.shipA} и ${c.shipB} в точке [${c.position.join(", ")}]`;
+    collisionBanner.hidden = !c;
+    collisionBanner.textContent = c ? `Столкновение: ${c.shipA} и ${c.shipB} в точке [${c.position.join(", ")}]` : "";
 }
+
+const OUTCOME_LABELS = {
+    won: outcome => `Победа! ${outcome.reason}`,
+    lost: outcome => `Поражение! ${outcome.reason}`
+};
 
 function updateOutcomeBanner(currentState) {
     const outcome = currentState?.outcome;
-    if (!outcome) {
-        outcomeBanner.hidden = true;
-        outcomeText.textContent = "";
-        delete outcomeBanner.dataset.status;
-        return;
-    }
-    outcomeBanner.hidden = false;
-    outcomeBanner.dataset.status = outcome.status;
-    if (outcome.status === "won") {
-        outcomeText.textContent = `Победа! ${outcome.reason}`;
-    } else if (outcome.status === "lost") {
-        outcomeText.textContent = `Поражение! ${outcome.reason}`;
-    } else {
-        outcomeText.textContent = outcome.reason || "Игра завершена";
+    outcomeBanner.hidden = !outcome;
+    outcomeText.textContent = outcome
+        ? (OUTCOME_LABELS[outcome.status]?.(outcome) || outcome.reason || "Игра завершена")
+        : "";
+    outcome ? (outcomeBanner.dataset.status = outcome.status) : delete outcomeBanner.dataset.status;
+}
+
+function createLogRow(id) {
+    const row = document.createElement("li");
+    row.className = "event-row";
+    const title = document.createElement("span");
+    title.className = "event-title";
+    const time = document.createElement("time");
+    row.append(title, time);
+    feedEl.prepend(row);
+    rowsById.set(id, row);
+    trimLogFeed();
+    return row;
+}
+
+function trimLogFeed() {
+    while (feedEl.children.length > 200) {
+        const removed = feedEl.lastChild;
+        removed.remove();
+        const entry = [...rowsById.entries()].find(([, val]) => val === removed);
+        when(entry, () => rowsById.delete(entry[0]));
     }
 }
 
 function upsertLog(id, text, kind = "") {
-    let row = rowsById.get(id);
-    if (!row) {
-        row = document.createElement("li");
-        row.className = "event-row";
-        const title = document.createElement("span");
-        title.className = "event-title";
-        const time = document.createElement("time");
-        row.append(title, time);
-        feedEl.prepend(row);
-        rowsById.set(id, row);
-        while (feedEl.children.length > 200) {
-            const removed = feedEl.lastChild;
-            removed.remove();
-            for (const [key, val] of rowsById) {
-                if (val === removed) {
-                    rowsById.delete(key);
-                    break;
-                }
-            }
-        }
-    }
+    const row = rowsById.get(id) ?? createLogRow(id);
     row.dataset.kind = kind;
     row.querySelector(".event-title").textContent = text;
     row.querySelector("time").textContent = new Date().toLocaleTimeString([], {
@@ -226,18 +218,17 @@ function shipAngleDegrees(ship) {
 }
 
 function recordTrailAndFuel(currentState) {
-    if (!currentState?.ships) return;
-    for (const ship of currentState.ships) {
+    for (const ship of currentState?.ships ?? []) {
         const key = `${currentState.serverId}:${currentState.gameId}:${ship.id}`;
         const x = ship.position[0] ?? 0;
         const y = ship.position[1] ?? 0;
         const list = trails.get(key) ?? [];
         const last = list[list.length - 1];
-        if (!last || last[0] !== x || last[1] !== y) {
+        when(!last || last[0] !== x || last[1] !== y, () => {
             list.push([x, y]);
-            if (list.length > 25) list.shift();
+            when(list.length > 25, () => list.shift());
             trails.set(key, list);
-        }
+        });
         const prevMax = fuelPeaks.get(key) ?? ship.fuelLevel;
         fuelPeaks.set(key, Math.max(prevMax, ship.fuelLevel, ship.fuelConsumption || 1, 1));
     }
@@ -247,10 +238,12 @@ function niceStep(span, targetTicks = 6) {
     const raw = span / targetTicks;
     const power = 10 ** Math.floor(Math.log10(Math.max(raw, 1e-6)));
     const ratio = raw / power;
-    if (ratio <= 1) return power;
-    if (ratio <= 2) return 2 * power;
-    if (ratio <= 5) return 5 * power;
-    return 10 * power;
+    return ([1, 2, 5].find(factor => ratio <= factor) ?? 10) * power;
+}
+
+function expandAxisSpan(min, max, minSpan = 14) {
+    const mid = (min + max) / 2;
+    return max - min < minSpan ? [mid - minSpan / 2, mid + minSpan / 2] : [min, max];
 }
 
 function computeBounds(currentState) {
@@ -269,22 +262,8 @@ function computeBounds(currentState) {
             ys.push(ty);
         }
     }
-    let minX = Math.min(...xs);
-    let maxX = Math.max(...xs);
-    let minY = Math.min(...ys);
-    let maxY = Math.max(...ys);
-
-    const minSpan = 14;
-    if (maxX - minX < minSpan) {
-        const midX = (minX + maxX) / 2;
-        minX = midX - minSpan / 2;
-        maxX = midX + minSpan / 2;
-    }
-    if (maxY - minY < minSpan) {
-        const midY = (minY + maxY) / 2;
-        minY = midY - minSpan / 2;
-        maxY = midY + minSpan / 2;
-    }
+    let [minX, maxX] = expandAxisSpan(Math.min(...xs), Math.max(...xs));
+    let [minY, maxY] = expandAxisSpan(Math.min(...ys), Math.max(...ys));
     const padX = (maxX - minX) * 0.22;
     const padY = (maxY - minY) * 0.22;
     minX -= padX;
@@ -347,7 +326,7 @@ function drawSpaceBackdrop(bounds, step, fieldBounds) {
         }, Number(y.toFixed(2))));
     }
 
-    if (fieldBounds) {
+    when(fieldBounds, () => {
         const x1 = bounds.toX(fieldBounds.minX);
         const x2 = bounds.toX(fieldBounds.maxX);
         const y1 = bounds.toY(fieldBounds.maxY);
@@ -359,7 +338,7 @@ function drawSpaceBackdrop(bounds, step, fieldBounds) {
             fill: "none", stroke: "#ff8a7a", "stroke-opacity": 0.45,
             "stroke-width": 1.5, "stroke-dasharray": "6 4"
         }));
-    }
+    });
 
     return bgGroup;
 }
@@ -367,11 +346,10 @@ function drawSpaceBackdrop(bounds, step, fieldBounds) {
 function renderField(currentState) {
     const title = field.querySelector("title");
     field.replaceChildren(title);
+    when(currentState?.ships?.length, () => renderFieldContents(currentState));
+}
 
-    if (!currentState || !currentState.ships?.length) {
-        return;
-    }
-
+function renderFieldContents(currentState) {
     const bounds = computeBounds(currentState);
     const step = niceStep(Math.max(bounds.worldRight - bounds.worldLeft, bounds.worldTop - bounds.worldBottom));
 
@@ -409,20 +387,16 @@ function renderField(currentState) {
         const points = (trails.get(key) ?? [])
             .map(([px, py]) => `${bounds.toX(px).toFixed(1)},${bounds.toY(py).toFixed(1)}`)
             .join(" ");
-        if (points) {
-            trailGroup.append(el("polyline", {
-                points, fill: "none", stroke: isPrimary ? "#5ce0b8" : "#67d4ff",
-                "stroke-opacity": 0.4, "stroke-width": 2, "stroke-dasharray": "4 4"
-            }));
-        }
+        when(points, () => trailGroup.append(el("polyline", {
+            points, fill: "none", stroke: isPrimary ? "#5ce0b8" : "#67d4ff",
+            "stroke-opacity": 0.4, "stroke-width": 2, "stroke-dasharray": "4 4"
+        })));
 
-        if (alive && (vx !== 0 || vy !== 0)) {
-            shipGroup.append(el("line", {
-                x1: sx, y1: sy, x2: tx, y2: ty,
-                stroke: "#58b4ff", "stroke-width": 1.8, "stroke-opacity": 0.85,
-                "stroke-dasharray": "4 3", "marker-end": "url(#vel-arrow)"
-            }));
-        }
+        when(alive && (vx !== 0 || vy !== 0), () => shipGroup.append(el("line", {
+            x1: sx, y1: sy, x2: tx, y2: ty,
+            stroke: "#58b4ff", "stroke-width": 1.8, "stroke-opacity": 0.85,
+            "stroke-dasharray": "4 3", "marker-end": "url(#vel-arrow)"
+        })));
 
         const selectShip = () => {
             ships.value = ship.id;
@@ -440,26 +414,22 @@ function renderField(currentState) {
         });
         markerGroup.onclick = selectShip;
         markerGroup.onkeydown = event => {
-            if (event.key === "Enter" || event.key === " ") {
+            when(event.key === "Enter" || event.key === " ", () => {
                 event.preventDefault();
                 selectShip();
-            }
+            });
         };
 
-        if (selected) {
-            markerGroup.append(el("circle", {
-                r: 24, fill: "none", stroke: shipColor, "stroke-opacity": 0.65,
-                "stroke-width": 1.5, "stroke-dasharray": "4 3"
-            }));
-        }
+        when(selected, () => markerGroup.append(el("circle", {
+            r: 24, fill: "none", stroke: shipColor, "stroke-opacity": 0.65,
+            "stroke-width": 1.5, "stroke-dasharray": "4 3"
+        })));
 
         const hull = el("g", { transform: `rotate(${(-deg).toFixed(1)})` });
-        if (alive && !lowFuel) {
-            hull.append(el("polygon", {
-                points: "-11,-4 -22,0 -11,4",
-                fill: isPrimary ? "#ffd990" : "#bae6fd", opacity: 0.9
-            }));
-        }
+        when(alive && !lowFuel, () => hull.append(el("polygon", {
+            points: "-11,-4 -22,0 -11,4",
+            fill: isPrimary ? "#ffd990" : "#bae6fd", opacity: 0.9
+        })));
         hull.append(el("polygon", {
             points: "18,0 -11,-10 -6,0 -11,10",
             fill: shipColor, stroke: "#070b12", "stroke-width": 1.5
@@ -476,16 +446,15 @@ function renderField(currentState) {
             x: -18, y: hpBarY, width: 36, height: 4, rx: 2,
             fill: "#101826", stroke: "#233046", "stroke-width": 0.8
         }));
-        if (hpRatio > 0) {
-            markerGroup.append(el("rect", {
-                x: -18, y: hpBarY, width: (36 * hpRatio).toFixed(1), height: 4, rx: 2,
-                fill: hpRatio <= 0.3 ? "#ff8a7a" : "#5ce0b8"
-            }));
-        }
+        when(hpRatio > 0, () => markerGroup.append(el("rect", {
+            x: -18, y: hpBarY, width: (36 * hpRatio).toFixed(1), height: 4, rx: 2,
+            fill: hpRatio <= 0.3 ? "#ff8a7a" : "#5ce0b8"
+        })));
 
-        let labelY = vy > 0 ? 44 : -40;
-        if (sy + labelY > FIELD_H - 30) labelY = -40;
-        if (sy + labelY < 22) labelY = 44;
+        const baseLabelY = vy > 0 ? 44 : -40;
+        const labelY = sy + baseLabelY > FIELD_H - 30
+            ? -40
+            : (sy + baseLabelY < 22 ? 44 : baseLabelY);
         markerGroup.append(el("text", {
             x: 0, y: labelY, "text-anchor": "middle",
             fill: "#eef3fa", stroke: "#070b12", "stroke-width": 4, "paint-order": "stroke",
@@ -496,44 +465,39 @@ function renderField(currentState) {
     }
 
     const shot = currentState.lastShot;
-    if (shot && shot.from?.length >= 2 && shot.to?.length >= 2) {
-        const ageMs = Date.now() - Date.parse(shot.firedAt);
-        if (Number.isNaN(ageMs) || ageMs < 2500) {
-            const x1 = bounds.toX(shot.from[0]);
-            const y1 = bounds.toY(shot.from[1]);
-            const x2 = bounds.toX(shot.to[0]);
-            const y2 = bounds.toY(shot.to[1]);
-            shipGroup.append(el("line", {
-                x1, y1, x2, y2,
-                stroke: shot.hitShipId ? "#ff8a7a" : "#ffd166",
-                "stroke-width": 2.4, "stroke-linecap": "round"
-            }));
-            if (shot.hitShipId) {
-                shipGroup.append(el("circle", {
-                    cx: x2, cy: y2, r: 12, fill: "rgba(255, 138, 122, 0.28)",
-                    stroke: "#ff8a7a", "stroke-width": 1.8
-                }));
-            }
-        }
-    }
+    const shotAge = shot ? Date.now() - Date.parse(shot.firedAt) : NaN;
+    when(shot && shot.from?.length >= 2 && shot.to?.length >= 2 && (Number.isNaN(shotAge) || shotAge < 2500), () => {
+        const x1 = bounds.toX(shot.from[0]);
+        const y1 = bounds.toY(shot.from[1]);
+        const x2 = bounds.toX(shot.to[0]);
+        const y2 = bounds.toY(shot.to[1]);
+        shipGroup.append(el("line", {
+            x1, y1, x2, y2,
+            stroke: shot.hitShipId ? "#ff8a7a" : "#ffd166",
+            "stroke-width": 2.4, "stroke-linecap": "round"
+        }));
+        when(shot.hitShipId, () => shipGroup.append(el("circle", {
+            cx: x2, cy: y2, r: 12, fill: "rgba(255, 138, 122, 0.28)",
+            stroke: "#ff8a7a", "stroke-width": 1.8
+        })));
+    });
 
-    if (currentState.collision?.position?.length >= 2) {
+    when(currentState.collision?.position?.length >= 2, () => {
         const cx = bounds.toX(currentState.collision.position[0]);
         const cy = bounds.toY(currentState.collision.position[1]);
         shipGroup.append(el("circle", {
             cx, cy, r: 28, fill: "rgba(255, 138, 122, 0.14)", stroke: "#ff8a7a", "stroke-width": 2
         }));
-    }
+    });
 
     field.append(trailGroup, shipGroup);
 }
 
 function renderHud(currentState, ship) {
-    if (!ship) {
-        hudEl.replaceChildren();
-        return;
-    }
+    ship ? renderHudShip(currentState, ship) : hudEl.replaceChildren();
+}
 
+function renderHudShip(currentState, ship) {
     const deg = shipAngleDegrees(ship);
     const health = ship.health ?? 100;
     const maxHealth = ship.maxHealth ?? 100;
@@ -567,16 +531,16 @@ function renderHud(currentState, ship) {
     const bar = document.createElement("progress");
     bar.max = maxFuel;
     bar.value = ship.fuelLevel;
-    if (lowFuel) bar.classList.add("low");
+    when(lowFuel, () => bar.classList.add("low"));
     const fuelVal = document.createElement("strong");
     fuelVal.textContent = burnFuel ? String(ship.fuelLevel) : `${ship.fuelLevel} (без трат)`;
     fuelWrap.append("Топливо:", " ", bar, " ", fuelVal);
-    if (lowFuel) {
+    when(lowFuel, () => {
         const warn = document.createElement("span");
         warn.className = "low-fuel-note";
         warn.textContent = "(не хватает)";
         fuelWrap.append(" ", warn);
-    }
+    });
 
     hudEl.replaceChildren(
         hpWrap,
@@ -589,34 +553,33 @@ function renderHud(currentState, ship) {
 
 function buildDynamicCommandControls(commands) {
     const signature = JSON.stringify(commands ?? {});
-    if (signature === renderedCommandsSignature) return;
-    renderedCommandsSignature = signature;
+    when(signature !== renderedCommandsSignature, () => {
+        renderedCommandsSignature = signature;
+        commandActionsEl.replaceChildren();
+        commandParamsEl.replaceChildren();
+        paramInputs.clear();
+        when(commands, () => populateCommandButtonsAndParams(commands));
+    });
+}
 
-    commandActionsEl.replaceChildren();
-    commandParamsEl.replaceChildren();
-    paramInputs.clear();
-
-    if (!commands) return;
-
+function populateCommandButtonsAndParams(commands) {
     const paramSpecs = new Map();
-    const names = Object.keys(commands);
-    for (const name of names) {
+    for (const name of Object.keys(commands)) {
         const btn = document.createElement("button");
         btn.type = name === "Move" ? "submit" : "button";
         btn.className = name === "Move" ? "primary" : (name === "Fire" ? "danger" : "secondary");
         btn.dataset.cmd = name;
         btn.textContent = commandLabel(name);
-        btn.onclick = event => {
-            if (name === "Move") return;
+        btn.onclick = event => when(name !== "Move", () => {
             event.preventDefault();
             handleCommandTrigger(name);
-        };
+        });
         commandActionsEl.append(btn);
 
         const args = commands[name]?.arguments ?? {};
         for (const [argName, spec] of Object.entries(args)) {
-            if (argName === "objectId" || spec.type !== "int") continue;
-            if (!paramSpecs.has(argName)) paramSpecs.set(argName, spec);
+            when(argName !== "objectId" && spec.type === "int" && !paramSpecs.has(argName),
+                () => paramSpecs.set(argName, spec));
         }
     }
 
@@ -625,8 +588,8 @@ function buildDynamicCommandControls(commands) {
         label.className = "field-label";
         const input = document.createElement("input");
         input.type = "number";
-        if (spec.min != null) input.min = String(spec.min);
-        if (spec.max != null) input.max = String(spec.max);
+        when(spec.min != null, () => { input.min = String(spec.min); });
+        when(spec.max != null, () => { input.max = String(spec.max); });
         input.value = String(spec.default ?? (argName === "degrees" ? 45 : 1));
         label.append(PARAM_LABELS[argName] || argName, input);
         commandParamsEl.append(label);
@@ -635,8 +598,7 @@ function buildDynamicCommandControls(commands) {
 }
 
 function formatDslFromRules(rules) {
-    if (!rules) return "";
-    const lines = [
+    return !rules ? "" : [
         `rule burn_fuel = ${(rules.burnFuel ?? true) ? "on" : "off"}`,
         `rule follow_heading = ${rules.followHeading ? "on" : "off"}`,
         `rule check_collisions = ${rules.checkCollisions ? "on" : "off"}`,
@@ -646,8 +608,7 @@ function formatDslFromRules(rules) {
         rules.maxStep != null ? `rule max_step = ${rules.maxStep}` : "rule max_step = off",
         `allow [${rules.allowedCommands?.length ? rules.allowedCommands.join(", ") : "*"}]`,
         `when collision -> ${rules.collisionDamage > 0 ? `damage ${rules.collisionDamage}` : "warn"}`
-    ];
-    return lines.join("\n");
+    ].join("\n");
 }
 
 function setDslValidationState(valid, message, pendingCheck = false) {
@@ -662,48 +623,48 @@ function setDslValidationState(valid, message, pendingCheck = false) {
 function buildRuleCommandCheckboxes(allCommands) {
     const names = Object.keys(allCommands ?? state?.commands ?? {});
     const signature = JSON.stringify(names);
-    if (signature === renderedRuleCommandsSignature) return;
-    renderedRuleCommandsSignature = signature;
-
-    ruleAllowedCommandsEl.replaceChildren();
-    for (const name of names) {
-        const label = document.createElement("label");
-        label.className = "check-option";
-        const input = document.createElement("input");
-        input.type = "checkbox";
-        input.name = "allowedCommand";
-        input.value = name;
-        input.checked = true;
-        input.onchange = syncControlsToDsl;
-        label.append(input, commandLabel(name));
-        ruleAllowedCommandsEl.append(label);
-    }
+    when(signature !== renderedRuleCommandsSignature, () => {
+        renderedRuleCommandsSignature = signature;
+        ruleAllowedCommandsEl.replaceChildren();
+        for (const name of names) {
+            const label = document.createElement("label");
+            label.className = "check-option";
+            const input = document.createElement("input");
+            input.type = "checkbox";
+            input.name = "allowedCommand";
+            input.value = name;
+            input.checked = true;
+            input.onchange = syncControlsToDsl;
+            label.append(input, commandLabel(name));
+            ruleAllowedCommandsEl.append(label);
+        }
+    });
 }
 
 function populateDialogFromRules(rules) {
-    if (!rules) return;
-    ruleBurnFuel.checked = Boolean(rules.burnFuel ?? true);
-    ruleFollowHeading.checked = Boolean(rules.followHeading);
-    ruleCheckCollisions.checked = Boolean(rules.checkCollisions);
-    const hasBounds = Boolean(rules.fieldBounds);
-    ruleHasBounds.checked = hasBounds;
-    if (rules.fieldBounds) {
-        ruleMinX.value = String(rules.fieldBounds.minX);
-        ruleMaxX.value = String(rules.fieldBounds.maxX);
-        ruleMinY.value = String(rules.fieldBounds.minY);
-        ruleMaxY.value = String(rules.fieldBounds.maxY);
-    }
-    syncBoundsInputs();
-    ruleMaxStep.value = rules.maxStep != null ? String(rules.maxStep) : "15";
-    ruleCollisionDamage.value = rules.collisionDamage != null ? String(rules.collisionDamage) : "0";
-    syncCollisionDamageInput();
+    when(rules, () => {
+        ruleBurnFuel.checked = Boolean(rules.burnFuel ?? true);
+        ruleFollowHeading.checked = Boolean(rules.followHeading);
+        ruleCheckCollisions.checked = Boolean(rules.checkCollisions);
+        ruleHasBounds.checked = Boolean(rules.fieldBounds);
+        when(rules.fieldBounds, () => {
+            ruleMinX.value = String(rules.fieldBounds.minX);
+            ruleMaxX.value = String(rules.fieldBounds.maxX);
+            ruleMinY.value = String(rules.fieldBounds.minY);
+            ruleMaxY.value = String(rules.fieldBounds.maxY);
+        });
+        syncBoundsInputs();
+        ruleMaxStep.value = rules.maxStep != null ? String(rules.maxStep) : "15";
+        ruleCollisionDamage.value = rules.collisionDamage != null ? String(rules.collisionDamage) : "0";
+        syncCollisionDamageInput();
 
-    const allowedSet = rules.allowedCommands?.length && !rules.allowedCommands.includes("*")
-        ? new Set(rules.allowedCommands)
-        : null;
-    for (const checkbox of ruleAllowedCommandsEl.querySelectorAll('input[name="allowedCommand"]')) {
-        checkbox.checked = !allowedSet || allowedSet.has(checkbox.value);
-    }
+        const allowedSet = rules.allowedCommands?.length && !rules.allowedCommands.includes("*")
+            ? new Set(rules.allowedCommands)
+            : null;
+        for (const checkbox of ruleAllowedCommandsEl.querySelectorAll('input[name="allowedCommand"]')) {
+            checkbox.checked = !allowedSet || allowedSet.has(checkbox.value);
+        }
+    });
 }
 
 function syncBoundsInputs() {
@@ -717,7 +678,7 @@ function syncBoundsInputs() {
 function syncCollisionDamageInput() {
     const enabled = ruleCheckCollisions.checked;
     ruleCollisionDamage.disabled = !enabled;
-    if (!enabled) ruleCollisionDamage.value = "0";
+    when(!enabled, () => { ruleCollisionDamage.value = "0"; });
 }
 
 function readRulesFromDialog() {
@@ -746,12 +707,15 @@ function readRulesFromDialog() {
 }
 
 async function validateDslOnServer(dslText, { applyCanonical = false } = {}) {
-    if (!state) return;
-    if (!dslText || !dslText.trim()) {
-        setDslValidationState(false, "Строка 1: DSL пуст. Задайте правила игры.");
-        return;
-    }
+    await when(state, async () => {
+        const empty = !dslText || !dslText.trim();
+        await (empty
+            ? Promise.resolve(setDslValidationState(false, "Строка 1: DSL пуст. Задайте правила игры."))
+            : submitDslValidationRequest(dslText, applyCanonical));
+    });
+}
 
+async function submitDslValidationRequest(dslText, applyCanonical) {
     const seq = ++dslValidationSeq;
     setDslValidationState(false, "Проверка DSL на сервере...", true);
     try {
@@ -760,33 +724,30 @@ async function validateDslOnServer(dslText, { applyCanonical = false } = {}) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ dsl: dslText })
         });
-        if (seq !== dslValidationSeq) return;
-        if (!response.ok) {
-            const msg = response.status === 404
-                ? "Сервер работает на старой сборке (нет /rules/validate). Перезапусти SpaceBattle.Server."
-                : `Сервер отклонил проверку DSL (HTTP ${response.status}).`;
-            setDslValidationState(false, msg);
-            return;
-        }
-        const result = await response.json();
-        if (seq !== dslValidationSeq) return;
-
-        if (!result.valid) {
-            const summary = (result.errors || [])
-                .map(err => `Строка ${err.line}: ${err.message}`)
-                .join(" | ");
-            setDslValidationState(false, summary || "Некорректный DSL правил.");
-            return;
-        }
-
-        if (result.rules) populateDialogFromRules(result.rules);
-        if (applyCanonical && result.canonicalDsl) ruleDslInput.value = result.canonicalDsl;
-        setDslValidationState(true, "DSL проверен сервером — можно начинать игру");
+        await when(seq === dslValidationSeq, () => applyDslHttpResponse(response, seq, applyCanonical));
     } catch {
-        if (seq === dslValidationSeq) {
-            setDslValidationState(false, "Нет ответа от сервера для проверки DSL.");
-        }
+        when(seq === dslValidationSeq, () =>
+            setDslValidationState(false, "Нет ответа от сервера для проверки DSL."));
     }
+}
+
+async function applyDslHttpResponse(response, seq, applyCanonical) {
+    await (response.ok
+        ? applyDslJsonResult(await response.json(), seq, applyCanonical)
+        : Promise.resolve(setDslValidationState(false, response.status === 404
+            ? "Сервер работает на старой сборке (нет /rules/validate). Перезапусти SpaceBattle.Server."
+            : `Сервер отклонил проверку DSL (HTTP ${response.status}).`)));
+}
+
+function applyDslJsonResult(result, seq, applyCanonical) {
+    when(seq === dslValidationSeq, () => {
+        const summary = (result.errors || []).map(err => `Строка ${err.line}: ${err.message}`).join(" | ");
+        result.valid
+            ? (when(result.rules, () => populateDialogFromRules(result.rules)),
+                when(applyCanonical && result.canonicalDsl, () => { ruleDslInput.value = result.canonicalDsl; }),
+                setDslValidationState(true, "DSL проверен сервером — можно начинать игру"))
+            : setDslValidationState(false, summary || "Некорректный DSL правил.");
+    });
 }
 
 function syncControlsToDsl() {
@@ -802,14 +763,12 @@ function buildCommandArguments(commandName) {
     const args = { objectId: ships.value };
     const specMap = state?.commands?.[commandName]?.arguments ?? {};
     for (const [argName, spec] of Object.entries(specMap)) {
-        if (argName === "objectId" || spec.type !== "int") continue;
-        const input = paramInputs.get(argName);
-        const parsed = input ? Number.parseInt(input.value, 10) : NaN;
-        if (!Number.isNaN(parsed)) {
-            args[argName] = parsed;
-        } else if (spec.default != null) {
-            args[argName] = spec.default;
-        }
+        when(argName !== "objectId" && spec.type === "int", () => {
+            const input = paramInputs.get(argName);
+            const parsed = input ? Number.parseInt(input.value, 10) : NaN;
+            const resolved = !Number.isNaN(parsed) ? parsed : spec.default;
+            when(resolved != null, () => { args[argName] = resolved; });
+        });
     }
     return args;
 }
@@ -825,8 +784,10 @@ function formatStepSummary(step) {
 function renderProgramQueue(enabled) {
     const isProgrammed = state?.mode?.name === "programmed";
     programPanel.hidden = !isProgrammed;
-    if (!isProgrammed) return;
+    when(isProgrammed, () => renderProgramQueueItems(enabled));
+}
 
+function renderProgramQueueItems(enabled) {
     const running = Boolean(state?.mode?.programRunning);
     programEmptyEl.hidden = programmedQueue.length > 0;
     runProgramBtn.disabled = !enabled || running || programmedQueue.length === 0;
@@ -854,17 +815,12 @@ function renderProgramQueue(enabled) {
 
 function renderModeIndicator() {
     const mode = state?.mode;
-    if (!mode) {
-        modeLabelEl.textContent = "";
-        return;
-    }
-    if (mode.name === "finished" || state?.outcome) {
-        modeLabelEl.textContent = "Игра окончена";
-        return;
-    }
-    const modeText = mode.name === "programmed" ? "Программа" : "Реал-тайм";
-    const rivalText = mode.opponent === "bot" ? "бот" : "ручной";
-    modeLabelEl.textContent = `${modeText} · ${rivalText}`;
+    const isFinished = mode?.name === "finished" || Boolean(state?.outcome);
+    modeLabelEl.textContent = !mode
+        ? ""
+        : isFinished
+            ? "Игра окончена"
+            : `${mode.name === "programmed" ? "Программа" : "Реал-тайм"} · ${mode.opponent === "bot" ? "бот" : "ручной"}`;
 }
 
 function render() {
@@ -895,8 +851,8 @@ function render() {
     owner.hidden = !remote;
     owner.textContent = remote ? `Игра на ${state.serverId} · через ${connectedServer}` : "";
     migration.hidden = !admin || !target.value || Boolean(remote);
-    if (!transferring) transfer.textContent = resolving ? "Сверить перенос" : "Перенести игру";
-    if (state?.exportTarget) target.value = state.exportTarget;
+    when(!transferring, () => { transfer.textContent = resolving ? "Сверить перенос" : "Перенести игру"; });
+    when(state?.exportTarget, () => { target.value = state.exportTarget; });
     const canTransfer = !finished && !state?.mode?.programRunning && channel && ship && state.accepting && state.gameId === games.value;
     transfer.disabled = !admin || transferring || (!resolving && (!canTransfer || !target.value || pending.size > 0));
     games.disabled = transferring;
@@ -904,15 +860,14 @@ function render() {
     modeButton.disabled = !admin || !state || transferring || resolving;
     exitButton.disabled = modeButton.disabled || finished;
 
-    if (canPlay) renderProgramQueue(enabled);
-    else programPanel.hidden = true;
+    canPlay ? renderProgramQueue(enabled) : (programPanel.hidden = true);
     renderField(state);
     renderHud(state, ship);
 
-    if (admin && !initialDialogShown && state?.rules && !$("#role-dialog").open) {
+    when(admin && !initialDialogShown && state?.rules && !$("#role-dialog").open, () => {
         initialDialogShown = true;
-        if (!finished) openSetupDialog();
-    }
+        when(!finished, openSetupDialog);
+    });
 }
 
 function openSetupDialog() {
@@ -924,21 +879,19 @@ function openSetupDialog() {
     const currentOpp = state?.mode?.opponent || "bot";
     const modeInput = modeForm.querySelector(`input[name="mode"][value="${currentMode}"]`);
     const oppInput = modeForm.querySelector(`input[name="opponent"][value="${currentOpp}"]`);
-    if (modeInput) modeInput.checked = true;
-    if (oppInput) oppInput.checked = true;
+    when(modeInput, () => { modeInput.checked = true; });
+    when(oppInput, () => { oppInput.checked = true; });
     modeDialog.showModal();
     validateDslOnServer(ruleDslInput.value);
 }
 
 function handleCommandTrigger(commandName) {
-    if (!state || moveDisabled(commandName)) return;
-    const args = buildCommandArguments(commandName);
-    if (state.mode?.name === "programmed") {
-        programmedQueue.push({ command: commandName, arguments: args });
-        render();
-        return;
-    }
-    sendCommand(commandName, args);
+    when(state && !moveDisabled(commandName), () => {
+        const args = buildCommandArguments(commandName);
+        state.mode?.name === "programmed"
+            ? (programmedQueue.push({ command: commandName, arguments: args }), render())
+            : sendCommand(commandName, args);
+    });
 }
 
 function moveDisabled(commandName) {
@@ -946,24 +899,29 @@ function moveDisabled(commandName) {
     return !btn || btn.disabled;
 }
 
+const WS_HANDLERS = {
+    ready: data => {
+        channel = data.resultChannelId;
+        wsConnected = true;
+        updateErrorBanner();
+        render();
+    },
+    commandResult: data => {
+        const label = commandLabel(pending.get(data.commandId));
+        pending.delete(data.commandId);
+        const ok = data.status === "succeeded";
+        upsertLog(data.commandId, `${label} · ${ok ? "выполнено" : data.error?.message || "ошибка"}`, ok ? "good" : "bad");
+        render();
+    }
+};
+
 function connect() {
     const url = new URL("/ws/results", location.href);
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
     const socket = new WebSocket(url, "spacebattle.results.v1");
     socket.onmessage = event => {
         const data = JSON.parse(event.data);
-        if (data.type === "ready") {
-            channel = data.resultChannelId;
-            wsConnected = true;
-            updateErrorBanner();
-            render();
-        } else if (data.type === "commandResult") {
-            const label = commandLabel(pending.get(data.commandId));
-            pending.delete(data.commandId);
-            const ok = data.status === "succeeded";
-            upsertLog(data.commandId, `${label} · ${ok ? "выполнено" : data.error?.message || "ошибка"}`, ok ? "good" : "bad");
-            render();
-        }
+        WS_HANDLERS[data.type]?.(data);
     };
     socket.onclose = () => {
         channel = null;
@@ -979,15 +937,16 @@ function connect() {
 }
 
 function options(select, ids) {
-    if (JSON.stringify([...select.options].map(o => o.value)) === JSON.stringify(ids)) return;
-    const previous = select.value;
-    select.replaceChildren(...ids.map(id => new Option(id, id)));
-    if (ids.includes(previous)) select.value = previous;
+    when(JSON.stringify([...select.options].map(o => o.value)) !== JSON.stringify(ids), () => {
+        const previous = select.value;
+        select.replaceChildren(...ids.map(id => new Option(id, id)));
+        when(ids.includes(previous), () => { select.value = previous; });
+    });
 }
 
 async function get(path) {
     const response = await fetch(path, { cache: "no-store", signal: AbortSignal.timeout(4000) });
-    if (!response.ok) throw new Error(String(response.status));
+    when(!response.ok, () => { throw new Error(String(response.status)); });
     return response.json();
 }
 
@@ -1003,24 +962,15 @@ async function refresh() {
         const incoming = knownGames && local.find(id => !knownGames.has(id));
         knownGames = new Set(local);
         options(games, ids);
-        if (incoming && !transferring) {
-            if (!state || state.gameId === incoming) games.value = incoming;
+        when(incoming && !transferring, () => {
+            when(!state || state.gameId === incoming, () => { games.value = incoming; });
             upsertLog(`incoming:${incoming}`, `Игра ${incoming} прибыла на ${load.serverId}`, "good");
-        }
-        if (requestedGame && list.some(g => g.gameId === requestedGame)) {
+        });
+        when(requestedGame && list.some(g => g.gameId === requestedGame), () => {
             games.value = requestedGame;
             requestedGame = null;
-        }
-        if (games.value) {
-            const game = await get("/games/" + encodeURIComponent(games.value) + "/state");
-            if (game.gameId !== games.value) return;
-            state = game;
-            recordTrailAndFuel(state);
-            options(ships, game.ships.map(s => s.id));
-        } else {
-            state = null;
-            options(ships, []);
-        }
+        });
+        await (games.value ? refreshSelectedGame() : Promise.resolve((state = null, options(ships, []))));
         httpOk = true;
     } catch {
         state = null;
@@ -1032,115 +982,135 @@ async function refresh() {
     }
 }
 
+async function refreshSelectedGame() {
+    const game = await get("/games/" + encodeURIComponent(games.value) + "/state");
+    when(game.gameId === games.value, () => {
+        state = game;
+        recordTrailAndFuel(state);
+        options(ships, game.ships.map(s => s.id));
+    });
+}
+
 async function sendCommand(command, argsOverride = null) {
-    if (!state || moveDisabled(command)) return;
-    // LAN clients over plain HTTP may lack randomUUID. The server accepts opaque IDs.
-    const commandId = crypto.randomUUID?.() ??
-        Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
-    const { gameId, generation } = state;
-    const label = commandLabel(command);
-    const args = argsOverride || buildCommandArguments(command);
-    pending.set(commandId, command);
-    render();
-    try {
-        const response = await submitAction("/commands", {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ gameId, generation, commandId, resultChannelId: channel,
-                command, arguments: args })
-        });
-        const result = await response.json();
-        if (!result.accepted) {
-            pending.delete(commandId);
-            upsertLog(commandId, `${label} · ${result.reason || "отклонено"}`, "bad");
-        } else if (pending.has(commandId)) {
-            upsertLog(commandId, `${label} · отправлено`, "");
-        }
-    } catch {
-        pending.delete(commandId);
-        upsertLog(commandId, `${label} · нет ответа`, "bad");
-    } finally {
+    await when(state && !moveDisabled(command), async () => {
+        // LAN clients over plain HTTP may lack randomUUID. The server accepts opaque IDs.
+        const commandId = crypto.randomUUID?.() ??
+            Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+        const { gameId, generation } = state;
+        const label = commandLabel(command);
+        const args = argsOverride || buildCommandArguments(command);
+        pending.set(commandId, command);
         render();
-    }
+        try {
+            const response = await submitAction("/commands", {
+                method: "POST", headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ gameId, generation, commandId, resultChannelId: channel,
+                    command, arguments: args })
+            });
+            const result = await response.json();
+            !result.accepted
+                ? (pending.delete(commandId), upsertLog(commandId, `${label} · ${result.reason || "отклонено"}`, "bad"))
+                : when(pending.has(commandId), () => upsertLog(commandId, `${label} · отправлено`, ""));
+        } catch {
+            pending.delete(commandId);
+            upsertLog(commandId, `${label} · нет ответа`, "bad");
+        } finally {
+            render();
+        }
+    });
 }
 
 async function runProgram() {
-    if (!state || programmedQueue.length === 0) return;
-    const { gameId, generation } = state;
-    const steps = programmedQueue.map(step => ({ command: step.command, arguments: step.arguments }));
-    try {
-        const response = await submitAction(`/games/${encodeURIComponent(gameId)}/program`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ generation, steps, resultChannelId: channel })
-        });
-        const result = await response.json();
-        if (!result.accepted) {
-            upsertLog(`prog-err:${Date.now()}`, result.reason || "Ошибка запуска программы", "bad");
-            return;
+    await when(state && programmedQueue.length > 0, async () => {
+        const { gameId, generation } = state;
+        const steps = programmedQueue.map(step => ({ command: step.command, arguments: step.arguments }));
+        try {
+            const response = await submitAction(`/games/${encodeURIComponent(gameId)}/program`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ generation, steps, resultChannelId: channel })
+            });
+            const result = await response.json();
+            !result.accepted
+                ? upsertLog(`prog-err:${Date.now()}`, result.reason || "Ошибка запуска программы", "bad")
+                : acceptProgramSteps(result.commandIds || [], steps);
+        } catch {
+            upsertLog(`prog-err:${Date.now()}`, "Не удалось отправить программу", "bad");
         }
-        (result.commandIds || []).forEach((id, idx) => {
-            // A fast first step can arrive over WebSocket before the HTTP admission.
-            if (rowsById.has(id)) return;
+    });
+}
+
+function acceptProgramSteps(commandIds, steps) {
+    commandIds.forEach((id, idx) => {
+        // A fast first step can arrive over WebSocket before the HTTP admission.
+        when(!rowsById.has(id), () => {
             pending.set(id, steps[idx].command);
             upsertLog(id, `${commandLabel(steps[idx].command)} · в программе`, "");
         });
-        programmedQueue.length = 0;
-        render();
-    } catch {
-        upsertLog(`prog-err:${Date.now()}`, "Не удалось отправить программу", "bad");
-    }
+    });
+    programmedQueue.length = 0;
+    render();
 }
 
 async function startGame(mode, opponent, rules, rulesDsl = null) {
-    if (!state) return false;
+    return state ? await executeStartGame(mode, opponent, rules, rulesDsl) : false;
+}
+
+async function executeStartGame(mode, opponent, rules, rulesDsl) {
     try {
         const response = await submitAction(`/games/${encodeURIComponent(state.gameId)}/start`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ mode, opponent, rules, rulesDsl })
         });
-        if (!response.ok) {
-            const err = await response.json().catch(() => ({}));
-            const reason = err.reason || "Не удалось применить правила";
-            setDslValidationState(false, reason);
-            upsertLog(`start-err:${Date.now()}`, reason, "bad");
-            return false;
-        }
-        const nextMode = await response.json();
-        for (const key of [...trails.keys()]) {
-            if (key.includes(`:${state.gameId}:`)) trails.delete(key);
-        }
-        programmedQueue.length = 0;
-        renderedCommandsSignature = "";
-        state.mode = nextMode;
-        if (rules) state.rules = rules;
-        if (rulesDsl) state.rulesDsl = rulesDsl;
-        state.outcome = null;
-        state.collision = null;
-        const modeTitle = nextMode.name === "programmed" ? "Запланированные ходы" : "Реал-тайм";
-        const rivalTitle = nextMode.opponent === "bot" ? "бот" : "второй игрок";
-        upsertLog(`start:${Date.now()}`, `Старт: ${modeTitle} (${rivalTitle})`, "good");
-        render();
-        return true;
+        return await (response.ok ? applyStartedGame(await response.json(), rules, rulesDsl) : failStartGame(response));
     } catch {
         upsertLog(`start-err:${Date.now()}`, "Сервер не ответил при запуске игры", "bad");
         return false;
     }
 }
 
-async function exitGame() {
-    if (!state) return;
-    try {
-        const response = await submitAction(`/games/${encodeURIComponent(state.gameId)}/exit`, { method: "POST" });
-        if (!response.ok) return;
-        state.outcome = await response.json();
-        state.mode = { name: "finished", opponent: "manual", programRunning: false };
-        programmedQueue.length = 0;
-        upsertLog(`exit:${Date.now()}`, "Выход из игры", "bad");
-        render();
-    } catch {
-        upsertLog(`exit-err:${Date.now()}`, "Не удалось выйти из игры", "bad");
+async function failStartGame(response) {
+    const err = await response.json().catch(() => ({}));
+    const reason = err.reason || "Не удалось применить правила";
+    setDslValidationState(false, reason);
+    upsertLog(`start-err:${Date.now()}`, reason, "bad");
+    return false;
+}
+
+function applyStartedGame(nextMode, rules, rulesDsl) {
+    for (const key of [...trails.keys()]) {
+        when(key.includes(`:${state.gameId}:`), () => trails.delete(key));
     }
+    programmedQueue.length = 0;
+    renderedCommandsSignature = "";
+    state.mode = nextMode;
+    when(rules, () => { state.rules = rules; });
+    when(rulesDsl, () => { state.rulesDsl = rulesDsl; });
+    state.outcome = null;
+    state.collision = null;
+    const modeTitle = nextMode.name === "programmed" ? "Запланированные ходы" : "Реал-тайм";
+    const rivalTitle = nextMode.opponent === "bot" ? "бот" : "второй игрок";
+    upsertLog(`start:${Date.now()}`, `Старт: ${modeTitle} (${rivalTitle})`, "good");
+    render();
+    return true;
+}
+
+async function exitGame() {
+    await when(state, async () => {
+        try {
+            const response = await submitAction(`/games/${encodeURIComponent(state.gameId)}/exit`, { method: "POST" });
+            await when(response.ok, async () => {
+                state.outcome = await response.json();
+                state.mode = { name: "finished", opponent: "manual", programRunning: false };
+                programmedQueue.length = 0;
+                upsertLog(`exit:${Date.now()}`, "Выход из игры", "bad");
+                render();
+            });
+        } catch {
+            upsertLog(`exit-err:${Date.now()}`, "Не удалось выйти из игры", "bad");
+        }
+    });
 }
 
 games.onchange = () => {
@@ -1154,7 +1124,7 @@ ships.onchange = render;
 
 $("#command-form").onsubmit = event => {
     event.preventDefault();
-    if (state?.commands?.Move) handleCommandTrigger("Move");
+    when(state?.commands?.Move, () => handleCommandTrigger("Move"));
 };
 
 modeButton.onclick = openSetupDialog;
@@ -1166,12 +1136,10 @@ for (const control of [ruleBurnFuel, ruleFollowHeading, ruleCheckCollisions, rul
 }
 ruleDslInput.oninput = () => {
     clearTimeout(dslValidationTimer);
-    if (!ruleDslInput.value.trim()) {
-        setDslValidationState(false, "Строка 1: DSL пуст. Задайте правила игры.");
-        return;
-    }
-    setDslValidationState(false, "Проверка DSL...", true);
-    dslValidationTimer = setTimeout(() => validateDslOnServer(ruleDslInput.value), 180);
+    ruleDslInput.value.trim()
+        ? (setDslValidationState(false, "Проверка DSL...", true),
+            dslValidationTimer = setTimeout(() => validateDslOnServer(ruleDslInput.value), 180))
+        : setDslValidationState(false, "Строка 1: DSL пуст. Задайте правила игры.");
 };
 dslFormatBtn.onclick = () => validateDslOnServer(ruleDslInput.value, { applyCanonical: true });
 for (const btn of dslPresetButtons) {
@@ -1202,9 +1170,10 @@ for (const btn of dslPresetButtons) {
             })
         };
         const chosen = presets[btn.dataset.dslPreset];
-        if (!chosen) return;
-        ruleDslInput.value = chosen;
-        validateDslOnServer(chosen);
+        when(chosen, () => {
+            ruleDslInput.value = chosen;
+            validateDslOnServer(chosen);
+        });
     };
 }
 resetRulesBtn.onclick = () => {
@@ -1216,12 +1185,13 @@ modeCancelBtn.onclick = () => modeDialog.close();
 
 modeForm.onsubmit = async event => {
     event.preventDefault();
-    if (!dslIsValid || dslPending) return;
-    const formData = new FormData(modeForm);
-    const mode = String(formData.get("mode") || "realtime");
-    const opponent = String(formData.get("opponent") || "bot");
-    const started = await startGame(mode, opponent, null, ruleDslInput.value);
-    if (started) modeDialog.close();
+    await when(dslIsValid && !dslPending, async () => {
+        const formData = new FormData(modeForm);
+        const mode = String(formData.get("mode") || "realtime");
+        const opponent = String(formData.get("opponent") || "bot");
+        const started = await startGame(mode, opponent, null, ruleDslInput.value);
+        when(started, () => modeDialog.close());
+    });
 };
 
 runProgramBtn.onclick = runProgram;
@@ -1232,15 +1202,25 @@ clearProgramBtn.onclick = () => {
 
 async function loadPeers() {
     const response = await fetch("/monitor/peers");
-    if (response.status === 404) return;
-    if (!response.ok) throw new Error();
-    peers = await response.json();
-    options(target, Object.keys(peers));
-    render();
+    await when(response.status !== 404, async () => {
+        when(!response.ok, () => { throw new Error(); });
+        peers = await response.json();
+        options(target, Object.keys(peers));
+        render();
+    });
 }
 
-transfer.onclick = async () => {
-    if (transfer.disabled) return;
+async function resolveTransferErrorReason(response) {
+    return response.status === 502
+        ? await response.text()
+        : response.status === 504
+            ? "Сервер не ответил вовремя. Проверьте связь между ноутбуками"
+            : `Перенос не подтверждён (HTTP ${response.status})`;
+}
+
+transfer.onclick = () => when(!transfer.disabled, executeTransferClick);
+
+async function executeTransferClick() {
     const gameId = games.value;
     const operationId = exportsInProgress[gameId];
     const targetServerId = target.value;
@@ -1253,21 +1233,9 @@ transfer.onclick = async () => {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ gameId, targetServerId })
         });
-        if (!response.ok) {
-            const reason = response.status === 502 ? await response.text() :
-                response.status === 504 ? "Сервер не ответил вовремя. Проверьте связь между ноутбуками" :
-                `Перенос не подтверждён (HTTP ${response.status})`;
-            upsertLog(`transfer:${gameId}`, reason, "bad");
-            return;
-        }
-        const result = await response.json();
-        if (result.status !== "Completed") {
-            upsertLog(result.operationId || `transfer:${gameId}`,
-                result.status === "Rejected" ? "Игра осталась на этом сервере" : "Проверьте связь и нажмите «Сверить перенос»", "bad");
-            return;
-        }
-        upsertLog(`transfer:${gameId}`, `Игра ${gameId} перенесена на ${result.targetServerId}`, "good");
-        if (state?.gameId === gameId) state = null;
+        await (response.ok
+            ? applyTransferResult(await response.json(), gameId)
+            : Promise.resolve(upsertLog(`transfer:${gameId}`, await resolveTransferErrorReason(response), "bad")));
     } catch {
         upsertLog(`transfer:${gameId}`, "Ответ о переносе не получен", "bad");
     } finally {
@@ -1275,25 +1243,35 @@ transfer.onclick = async () => {
         transfer.textContent = "Перенести игру";
         render();
     }
+}
+
+function applyTransferResult(result, gameId) {
+    result.status !== "Completed"
+        ? upsertLog(result.operationId || `transfer:${gameId}`,
+            result.status === "Rejected" ? "Игра осталась на этом сервере" : "Проверьте связь и нажмите «Сверить перенос»", "bad")
+        : (upsertLog(`transfer:${gameId}`, `Игра ${gameId} перенесена на ${result.targetServerId}`, "good"),
+            when(state?.gameId === gameId, () => { state = null; }));
+}
+
+const KEY_COMMANDS = {
+    Space: "Move",
+    KeyW: "Move",
+    ArrowUp: "Move",
+    KeyR: "Rotate",
+    ArrowRight: "Rotate",
+    KeyF: "Fire"
 };
 
 document.addEventListener("keydown", event => {
-    if (modeDialog.open || $("#role-dialog").open || role === "observer") return;
-    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+    const dialogBlocked = modeDialog.open || $("#role-dialog").open || role === "observer";
+    const modifierBlocked = event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey;
     const tag = event.target?.tagName;
-    if (tag === "SELECT" || tag === "INPUT" || tag === "TEXTAREA" || tag === "BUTTON" || event.target?.closest?.(".ship-hit")) {
-        return;
-    }
-    if (event.code === "Space" || event.code === "KeyW" || event.code === "ArrowUp") {
+    const targetBlocked = tag === "SELECT" || tag === "INPUT" || tag === "TEXTAREA" || tag === "BUTTON" || Boolean(event.target?.closest?.(".ship-hit"));
+    const mappedCommand = KEY_COMMANDS[event.code];
+    when(!dialogBlocked && !modifierBlocked && !targetBlocked && mappedCommand, () => {
         event.preventDefault();
-        if (state?.commands?.Move) handleCommandTrigger("Move");
-    } else if (event.code === "KeyR" || event.code === "ArrowRight") {
-        event.preventDefault();
-        if (state?.commands?.Rotate) handleCommandTrigger("Rotate");
-    } else if (event.code === "KeyF") {
-        event.preventDefault();
-        if (state?.commands?.Fire) handleCommandTrigger("Fire");
-    }
+        when(state?.commands?.[mappedCommand], () => handleCommandTrigger(mappedCommand));
+    });
 });
 
 const roleDialog = $("#role-dialog");
@@ -1308,28 +1286,28 @@ $("#role-logout").onclick = () => setAccess("observer", "");
 $("#access-form").onsubmit = async event => {
     event.preventDefault();
     const error = $("#access-error");
+    let showError = false;
     try {
         const code = $("#access-code").value.trim();
         const nextRole = await lookupRole(code);
-        if (!roleDialog.open) return;
-        if (nextRole !== "observer") {
-            roleDialog.close();
-            setAccess(nextRole, code);
-            return;
-        }
-        error.textContent = "Проверьте код для этого сервера";
+        when(roleDialog.open, () => {
+            nextRole !== "observer"
+                ? (roleDialog.close(), setAccess(nextRole, code))
+                : (error.textContent = "Проверьте код для этого сервера", showError = true);
+        });
     } catch {
         error.textContent = "Не удалось проверить код. Проверьте соединение.";
+        showError = true;
     }
-    error.hidden = false;
+    when(showError, () => { error.hidden = false; });
 };
 const savedCode = sessionStorage.getItem("gameCode");
-if (savedCode) {
+when(savedCode, () => {
     lookupRole(savedCode).then(savedRole => {
-        if (sessionStorage.getItem("gameCode") !== savedCode) return;
-        setAccess(savedRole, savedRole === "observer" ? "" : savedCode);
+        when(sessionStorage.getItem("gameCode") === savedCode,
+            () => setAccess(savedRole, savedRole === "observer" ? "" : savedCode));
     }).catch(() => upsertLog("role", "Не удалось восстановить роль", "bad"));
-}
+});
 loadPeers().catch(() => upsertLog("peers", "Не удалось загрузить список серверов", "bad"));
 connect();
 refresh();

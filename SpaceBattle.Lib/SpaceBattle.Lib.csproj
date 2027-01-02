@@ -8,6 +8,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="SpaceBattle.Lib.Tests" />
+    <InternalsVisibleTo Include="SpaceBattle.Server" />
   </ItemGroup>
 
    <ItemGroup>

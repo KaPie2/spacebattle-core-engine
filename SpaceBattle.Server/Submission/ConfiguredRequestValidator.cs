@@ -15,8 +15,7 @@ public sealed class ConfiguredRequestValidator : ICommandRequestValidator
     public string? Validate(CommandRequestDto request)
     {
         var error = _basic.Validate(request);
-        if (error is not null) return error;
-        return _generations.TryGetValue(request.GameId, out var generation) && generation != request.Generation
-            ? SubmissionReasons.StaleGeneration : null;
+        return error ?? (_generations.TryGetValue(request.GameId, out var generation) && generation != request.Generation
+            ? SubmissionReasons.StaleGeneration : null);
     }
 }

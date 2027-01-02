@@ -23,14 +23,11 @@ public class CheckCollisionCommand : ICommand
 
     public void Execute()
     {
-        var candidates = _grid.GetCandidates(_trajectory);
-        foreach (var candidate in candidates)
+        // The grid holds live objects, while the query may describe a completed step.
+        foreach (var candidate in _grid.GetCandidates(_trajectory)
+            .Where(candidate => !ReferenceEquals(candidate, _obj) && _checker.HaveCollided(_trajectory, candidate)))
         {
-            // The grid holds live objects, while the query may describe a completed step.
-            if (!ReferenceEquals(candidate, _obj) && _checker.HaveCollided(_trajectory, candidate))
-            {
-                Ioc.Resolve<ICommand>("Commands.CollisionHandler", _obj, candidate).Execute();
-            }
+            Ioc.Resolve<ICommand>("Commands.CollisionHandler", _obj, candidate).Execute();
         }
     }
 }

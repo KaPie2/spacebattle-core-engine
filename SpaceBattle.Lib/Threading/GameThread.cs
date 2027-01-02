@@ -1,5 +1,3 @@
-using System;
-using System.Threading;
 using System.Collections.Concurrent;
 using App;
 
@@ -11,7 +9,7 @@ namespace SpaceBattle.Lib
         private readonly BlockingCollection<ICommand> _queue;
         private readonly Func<ICommand, Exception, ICommand> _exceptionHandler;
         private readonly object? _initialScope;
-        private volatile bool _stopRequested = false;
+        private volatile bool _stopRequested;
         private Action _strategy;
 
         public BlockingCollection<ICommand> Queue => _queue;
@@ -32,7 +30,7 @@ namespace SpaceBattle.Lib
         // прием команды в очередь потока через интерфейс icommandreceiver
         public void Receive(ICommand command)
         {
-            if (command == null) throw new ArgumentNullException(nameof(command));
+            ArgumentNullException.ThrowIfNull(command);
             _queue.Add(command);
         }
 
@@ -40,16 +38,11 @@ namespace SpaceBattle.Lib
         public void Start() => _thread.Start();
 
         // немедленная остановка цикла
-        public void StopImmediately()
-        {
-            _stopRequested = true;
-        }
+        public void StopImmediately() => _stopRequested = true;
 
         // подмена текущей стратегии выполнения
-        public void SetStrategy(Action newStrategy)
-        {
+        public void SetStrategy(Action newStrategy) =>
             _strategy = newStrategy ?? throw new ArgumentNullException(nameof(newStrategy));
-        }
 
         // основной цикл обработки команд
         private void Run()
@@ -60,11 +53,8 @@ namespace SpaceBattle.Lib
 
         private void RunLoop()
         {
-            if (_initialScope != null)
-            {
-                // установка начальной области видимости для потока
-                Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", _initialScope).Execute();
-            }
+            Guard.When(_initialScope is not null, () =>
+                Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", _initialScope!).Execute());
 
             while (!_stopRequested)
             {
@@ -73,27 +63,25 @@ namespace SpaceBattle.Lib
         }
 
         // стандартная стратегия извлечения и выполнения команды из очереди
-        private void DefaultExecutionLoop()
+        private void DefaultExecutionLoop() =>
+            Guard.When(_queue.TryTake(out var cmd, 50), () => ExecuteSafe(cmd!));
+
+        private void ExecuteSafe(ICommand cmd)
         {
-            if (_queue.TryTake(out var cmd, 50))
+            try
             {
-                try
-                {
-                    cmd.Execute();
-                }
-                catch (Exception ex)
-                {
-                    _exceptionHandler(cmd, ex).Execute();
-                }
+                cmd.Execute();
+            }
+            catch (Exception ex)
+            {
+                _exceptionHandler(cmd, ex).Execute();
             }
         }
 
         // ожидание завершения потока
         public void Join() => _thread.Join();
 
-        internal void JoinIfStarted()
-        {
-            if ((_thread.ThreadState & ThreadState.Unstarted) == 0) _thread.Join();
-        }
+        internal void JoinIfStarted() =>
+            Guard.When((_thread.ThreadState & ThreadState.Unstarted) == 0, () => _thread.Join());
     }
 }

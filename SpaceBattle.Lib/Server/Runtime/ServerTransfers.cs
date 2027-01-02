@@ -11,21 +11,22 @@ public sealed partial class GameServerRuntime
     {
         lock (_lifecycle)
         {
-            if (!_routes.ContainsKey(id)) throw new KeyNotFoundException(id);
-            if (!CanAccept || _changes.ContainsKey(id) || _transfers.ContainsKey(id) || !_exports.TryAdd(id, operation))
-                throw new InvalidOperationException("Game cannot be paused.");
+            Guard.Require(_routes.ContainsKey(id), () => new KeyNotFoundException(id));
+            Guard.Reject(
+                !CanAccept || _changes.ContainsKey(id) || _transfers.ContainsKey(id) || !_exports.TryAdd(id, operation),
+                () => new InvalidOperationException("Game cannot be paused."));
         }
         try
         {
-            while (true)
+            bool drained = false;
+            while (!drained)
             {
                 token.ThrowIfCancellationRequested();
                 lock (_lifecycle)
                 {
-                    if (!CanAccept) throw new InvalidOperationException(SubmissionReasons.ServerStopped);
+                    Guard.Require(CanAccept, () => new InvalidOperationException(SubmissionReasons.ServerStopped));
                     var route = _routes[id];
-                    if (route.Pending == 0 && !route.Owner.IsFaulted && !route.Owner.Dispatcher.HasLease(id))
-                        return;
+                    drained = route.Pending == 0 && !route.Owner.IsFaulted && !route.Owner.Dispatcher.HasLease(id);
                 }
                 await Task.Delay(5, token).ConfigureAwait(false);
             }
@@ -41,29 +42,32 @@ public sealed partial class GameServerRuntime
     {
         lock (_lifecycle)
         {
-            if (!_exports.TryGetValue(id, out var active) || active != operation)
-                throw new InvalidOperationException("Stale export.");
-            if (transferred)
-            {
-                var route = _routes[id];
-                if (route.Pending != 0 || route.Owner.Dispatcher.HasLease(id))
-                    throw new InvalidOperationException("Game is still running.");
-                route.Owner.Dispatcher.Retire(id);
-                _router.RemoveRoute(id);
-                _routes.Remove(id);
-                _receivers.Remove(id);
-                _sessions.Remove(id);
-            }
+            Guard.Require(_exports.TryGetValue(id, out var active) && active == operation,
+                () => new InvalidOperationException("Stale export."));
+            Guard.When(transferred, () => RetireExportedRouteLocked(id));
             _exports.Remove(id);
         }
+    }
+
+    private void RetireExportedRouteLocked(string id)
+    {
+        var route = _routes[id];
+        Guard.Reject(route.Pending != 0 || route.Owner.Dispatcher.HasLease(id),
+            () => new InvalidOperationException("Game is still running."));
+        route.Owner.Dispatcher.Retire(id);
+        _router.RemoveRoute(id);
+        _routes.Remove(id);
+        _receivers.Remove(id);
+        _sessions.Remove(id);
     }
 
     public void ImportGame(GameSession session)
     {
         lock (_lifecycle)
         {
-            if (!CanAccept || _routes.ContainsKey(session.Id) || session.RestoredGame is not null)
-                throw new InvalidOperationException("Cannot install game.");
+            Guard.Reject(
+                !CanAccept || _routes.ContainsKey(session.Id) || session.RestoredGame is not null,
+                () => new InvalidOperationException("Cannot install game."));
             var host = _workers.Where(w => w.Phase == LifecyclePhase.Running)
                 .OrderBy(w => w.Pending).ThenBy(w => w.AssignedGames.Count).FirstOrDefault()
                 ?? throw new InvalidOperationException("No available worker.");

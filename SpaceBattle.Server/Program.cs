@@ -46,18 +46,15 @@ await using var app = ServerApplication.Build(builder, runtime, submissions, res
         modes.StopAll();
         return recovery.SaveAfterStopAsync(runtime, modes);
     }, migration);
-if (demoCertificate is not null)
+Guard.When(demoCertificate is not null, () =>
 {
     app.Use(async (context, next) =>
     {
-        if (context.Connection.LocalPort == 5443 && !context.Request.Path.StartsWithSegments("/internal/transfers"))
-        {
-            context.Response.StatusCode = 404;
-            return;
-        }
-        await next();
+        var blockedPort = context.Connection.LocalPort == 5443 && !context.Request.Path.StartsWithSegments("/internal/transfers");
+        Guard.When(blockedPort, () => context.Response.StatusCode = 404);
+        await (blockedPort ? Task.CompletedTask : next());
     });
-}
+});
 recovery.RestoreModes(modes, app.Lifetime);
 app.MapMonitorAccess();
 var play = migration is null ? null : MigrationEndpoints.Map(app, settings!, migration);

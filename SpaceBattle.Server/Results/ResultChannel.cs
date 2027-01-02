@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using SpaceBattle.Lib;
 using SpaceBattle.Lib.Server;
 
 namespace SpaceBattle.Server;
@@ -36,8 +37,8 @@ public sealed class ResultChannel
     {
         lock (_gate)
         {
-            if (_closed || _completed) throw new InvalidOperationException(SubmissionReasons.ResultChannelUnavailable);
-            if (_pending == _capacity) throw new InvalidOperationException(SubmissionReasons.ResultChannelFull);
+            Guard.Reject(_closed || _completed, () => new InvalidOperationException(SubmissionReasons.ResultChannelUnavailable));
+            Guard.Reject(_pending == _capacity, () => new InvalidOperationException(SubmissionReasons.ResultChannelFull));
             _pending++;
             return new Reservation(this);
         }
@@ -47,9 +48,8 @@ public sealed class ResultChannel
     {
         lock (_gate)
         {
-            if (_closed) return;
             // Every publication owns a reservation, so a live queue always has room.
-            _messages.Writer.TryWrite(result);
+            Guard.When(!_closed, () => _messages.Writer.TryWrite(result));
         }
     }
 
@@ -57,7 +57,7 @@ public sealed class ResultChannel
     {
         lock (_gate)
         {
-            if (!_closed) _pending--;
+            Guard.When(!_closed, () => _pending--);
         }
     }
 
@@ -87,13 +87,9 @@ public sealed class ResultChannel
     private sealed class Reservation(ResultChannel channel) : ICommandResultReservation
     {
         private int _consumed;
-        public void Publish(CommandResultDto result)
-        {
-            if (Interlocked.Exchange(ref _consumed, 1) == 0) channel.Publish(result);
-        }
-        public void Dispose()
-        {
-            if (Interlocked.Exchange(ref _consumed, 1) == 0) channel.ReleaseSent();
-        }
+        public void Publish(CommandResultDto result) =>
+            Guard.When(Interlocked.Exchange(ref _consumed, 1) == 0, () => channel.Publish(result));
+        public void Dispose() =>
+            Guard.When(Interlocked.Exchange(ref _consumed, 1) == 0, () => channel.ReleaseSent());
     }
 }

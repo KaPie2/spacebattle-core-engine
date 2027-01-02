@@ -13,6 +13,22 @@ public sealed class RemoteMigrationCoordinator(IMigrationSourceGameHost source, 
         public readonly SemaphoreSlim Gate = new(1, 1);
     }
 
+    private static readonly IReadOnlyDictionary<MigrationStatus, Action<IMigrationSourceGameHost, Operation, MigrationResult>> ApplyHandlers =
+        new Dictionary<MigrationStatus, Action<IMigrationSourceGameHost, Operation, MigrationResult>>
+        {
+            [MigrationStatus.Completed] = (host, op, res) =>
+            {
+                host.FinalizeExportWithProxy(res.GameId, res.TargetServerId, res.OperationId);
+                op.PendingPackage = null;
+            },
+            [MigrationStatus.Rejected] = (host, op, res) =>
+            {
+                host.ResumeExportedGame(res.GameId, res.OperationId);
+                op.PendingPackage = null;
+            },
+            [MigrationStatus.Indeterminate] = (_, _, _) => { }
+        };
+
     private readonly ConcurrentDictionary<string, Operation> _operations = new();
 
     public async Task<MigrationResult> TransferAsync(string gameId, string target, CancellationToken token)
@@ -46,15 +62,9 @@ public sealed class RemoteMigrationCoordinator(IMigrationSourceGameHost source, 
         try
         {
             var result = operation.Result;
-            if (result.Status != MigrationStatus.Indeterminate) return result;
-            var status = await lookup(result.TargetServerId, id, token);
-            // Only resend the original immutable export, never start a second operation.
-            if (retryMissing && status == RemoteOperationLookupStatus.NotFound && operation.PendingPackage is { } package)
-            {
-                var ack = await transport.SendMigrationAsync(package, token);
-                return Apply(operation, MigrationResult.FromAck(package, ack));
-            }
-            return Apply(operation, result.Reconcile(status));
+            return result.Status != MigrationStatus.Indeterminate
+                ? result
+                : await ResolveIndeterminateAsync(operation, id, token, lookup, retryMissing);
         }
         catch (Exception error) when (IsUncertain(error))
         {
@@ -64,16 +74,28 @@ public sealed class RemoteMigrationCoordinator(IMigrationSourceGameHost source, 
         finally { operation.Gate.Release(); }
     }
 
+    private async Task<MigrationResult> ResolveIndeterminateAsync(
+        Operation operation,
+        string id,
+        CancellationToken token,
+        Func<string, string, CancellationToken, Task<RemoteOperationLookupStatus>> lookup,
+        bool retryMissing)
+    {
+        var result = operation.Result;
+        var status = await lookup(result.TargetServerId, id, token);
+        // Only resend the original immutable export, never start a second operation.
+        var canRetry = retryMissing && status == RemoteOperationLookupStatus.NotFound && operation.PendingPackage is not null;
+        return canRetry
+            ? Apply(operation, MigrationResult.FromAck(operation.PendingPackage!, await transport.SendMigrationAsync(operation.PendingPackage!, token)))
+            : Apply(operation, result.Reconcile(status));
+    }
+
     private static bool IsUncertain(Exception error) =>
         error is OperationCanceledException or TimeoutException or IOException or HttpRequestException or JsonException;
 
     private MigrationResult Apply(Operation operation, MigrationResult result)
     {
-        if (result.Status == MigrationStatus.Completed)
-            source.FinalizeExportWithProxy(result.GameId, result.TargetServerId, result.OperationId);
-        else if (result.Status == MigrationStatus.Rejected)
-            source.ResumeExportedGame(result.GameId, result.OperationId);
-        if (result.Status != MigrationStatus.Indeterminate) operation.PendingPackage = null;
+        ApplyHandlers[result.Status](source, operation, result);
         return operation.Result = result;
     }
 }

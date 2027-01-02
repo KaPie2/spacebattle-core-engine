@@ -39,13 +39,13 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
         ArgumentNullException.ThrowIfNull(games);
         ArgumentNullException.ThrowIfNull(scopes);
         ArgumentNullException.ThrowIfNull(exceptionHandler);
-        if (games.Any(game => string.IsNullOrWhiteSpace(game.Id) || game.Scope is null) ||
-            games.Select(game => game.Id).Distinct(StringComparer.Ordinal).Count() != games.Count)
-            throw new ArgumentException("Games need unique identifiers and scopes.", nameof(games));
+        Guard.Reject(games.Any(game => string.IsNullOrWhiteSpace(game.Id) || game.Scope is null) ||
+            games.Select(game => game.Id).Distinct(StringComparer.Ordinal).Count() != games.Count,
+            () => new ArgumentException("Games need unique identifiers and scopes.", nameof(games)));
 
         var workerIds = Enumerable.Range(1, workerCount).Select(i => $"worker-{i}").ToArray();
-        if (games.Any(game => game.WorkerId is { } id && !workerIds.Contains(id)))
-            throw new ArgumentException("Game assigned to an unknown worker.", nameof(games));
+        Guard.Reject(games.Any(game => game.WorkerId is { } id && !workerIds.Contains(id)),
+            () => new ArgumentException("Game assigned to an unknown worker.", nameof(games)));
         _workers = new WorkerHost[workerCount];
         _supervisor = new WorkerSupervisor(_router, new ReplacementFactory(this));
         _controlCapacity = Math.Max(capacity, games.Count);
@@ -72,8 +72,8 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
                 _router.SetRoute(game.Id, proxy);
                 _receivers.Add(game.Id, new RoutedReceiver(this, game.Id));
                 foreach (var command in game.RestoredGame?.DrainPendingCommands() ?? Array.Empty<ICommand>())
-                    if (!proxy.TryEnqueue(new GameCommandMessage(game.Id, command)))
-                        throw new ArgumentException("Snapshot pending commands exceed worker capacity.", nameof(games));
+                    Guard.Require(proxy.TryEnqueue(new GameCommandMessage(game.Id, command)),
+                        () => new ArgumentException("Snapshot pending commands exceed worker capacity.", nameof(games)));
             }
             _supervisor.RegisterWorker(host);
         }
@@ -93,20 +93,22 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
     {
         lock (_lifecycle)
         {
-            if (CanAccept) return;
-            if (_phase != LifecyclePhase.Created) throw new InvalidOperationException($"Cannot start a {_phase} server.");
-            try
+            Guard.When(!CanAccept, () =>
             {
-                foreach (var worker in _workers) worker.Start();
-                _phase = LifecyclePhase.Running;
-                if (_maxWorkerReplacements > 0) _monitor = MonitorAsync();
-            }
-            catch
-            {
-                _phase = LifecyclePhase.Faulted;
-                _shutdown = StopWorkersAsync();
-                throw;
-            }
+                Guard.Require(_phase == LifecyclePhase.Created, () => new InvalidOperationException($"Cannot start a {_phase} server."));
+                try
+                {
+                    foreach (var worker in _workers) worker.Start();
+                    _phase = LifecyclePhase.Running;
+                    Guard.When(_maxWorkerReplacements > 0, () => _monitor = MonitorAsync());
+                }
+                catch
+                {
+                    _phase = LifecyclePhase.Faulted;
+                    _shutdown = StopWorkersAsync();
+                    throw;
+                }
+            });
         }
     }
 
@@ -114,17 +116,16 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
     {
         lock (_lifecycle)
         {
-            if (!CanAccept) throw new InvalidOperationException(SubmissionReasons.ServerStopped);
-            if (!_receivers.TryGetValue(gameId, out var current) || current != address)
-                throw new InvalidOperationException(SubmissionReasons.UnknownGame);
-            if (_exports.ContainsKey(gameId)) throw new InvalidOperationException(SubmissionReasons.Migrating);
-            if (_changes.ContainsKey(gameId)) throw new InvalidOperationException(SubmissionReasons.ChangingGame);
-            if (_routes[gameId].Owner.Failure is not null)
-                throw new InvalidOperationException(SubmissionReasons.ServerStopped);
+            Guard.Require(CanAccept, () => new InvalidOperationException(SubmissionReasons.ServerStopped));
+            var found = _receivers.TryGetValue(gameId, out var current);
+            Guard.Require(found && ReferenceEquals(current, address),
+                () => new InvalidOperationException(SubmissionReasons.UnknownGame));
+            Guard.Reject(_exports.ContainsKey(gameId), () => new InvalidOperationException(SubmissionReasons.Migrating));
+            Guard.Reject(_changes.ContainsKey(gameId), () => new InvalidOperationException(SubmissionReasons.ChangingGame));
+            Guard.Require(_routes[gameId].Owner.Failure is null, () => new InvalidOperationException(SubmissionReasons.ServerStopped));
             var result = _router.Route(gameId, command);
-            if (result != CommandRoutingResult.Accepted)
-                throw new InvalidOperationException(result == CommandRoutingResult.QueueFull
-                    ? SubmissionReasons.QueueFull : SubmissionReasons.UnknownGame);
+            Guard.Require(result == CommandRoutingResult.Accepted, () => new InvalidOperationException(
+                result == CommandRoutingResult.QueueFull ? SubmissionReasons.QueueFull : SubmissionReasons.UnknownGame));
         }
     }
 
@@ -132,11 +133,15 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
     {
         lock (_lifecycle)
         {
-            if (_shutdown is not null) return _shutdown;
-            var wasRunning = CanAccept;
-            if (_phase != LifecyclePhase.Faulted) _phase = LifecyclePhase.Stopping;
-            return _shutdown = StopWorkersAsync(wasRunning);
+            return _shutdown ??= BeginShutdown();
         }
+    }
+
+    private Task BeginShutdown()
+    {
+        var wasRunning = CanAccept;
+        _phase = _phase == LifecyclePhase.Faulted ? LifecyclePhase.Faulted : LifecyclePhase.Stopping;
+        return StopWorkersAsync(wasRunning);
     }
 
     private void WorkerFailed(WorkerHost failed, Exception error)
@@ -144,12 +149,33 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
         lock (_lifecycle)
         {
             failed.MarkFaulted(error);
-            if (_maxWorkerReplacements > 0)
+            Guard.When(_maxWorkerReplacements > 0, () =>
             {
                 foreach (var route in _routes.Values) route.WorkerFailed(failed);
-                return;
-            }
-            FailRecovery(error);
+            });
+            Guard.When(_maxWorkerReplacements == 0, () => FailRecovery(error));
+        }
+    }
+
+    private void RequestWorkersStop()
+    {
+        foreach (var worker in _workers) worker.RequestStop();
+    }
+
+    private bool DrainStep(bool wasRunning, Task transfers)
+    {
+        lock (_lifecycle)
+        {
+            return Guard.Match(
+                _recoveryError is not null || !wasRunning,
+                () => false,
+                () =>
+                {
+                    Guard.When(transfers.IsCompleted, RequestWorkersStop);
+                    var done = transfers.IsCompleted && _workers.All(worker => worker.Pending == 0);
+                    Guard.When(!done && _maxWorkerReplacements > 0, Recover);
+                    return !done;
+                });
         }
     }
 
@@ -157,27 +183,14 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
     {
         _monitorStop.Cancel();
         var transfers = Task.WhenAll(_transfers.Values.Select(t => t.Task));
-        if (transfers.IsCompleted)
-            foreach (var worker in _workers) worker.RequestStop();
+        lock (_lifecycle) Guard.When(transfers.IsCompleted, RequestWorkersStop);
         // Keep recovering during shutdown, including when a transfer depends on a failed worker.
         await Task.Yield();
-        if (_monitor is not null) await _monitor.ConfigureAwait(false);
+        await (_monitor ?? Task.CompletedTask).ConfigureAwait(false);
         try
         {
-            while (true)
-            {
-                lock (_lifecycle)
-                {
-                    if (_recoveryError is not null || !wasRunning) break;
-                    if (transfers.IsCompleted)
-                    {
-                        foreach (var worker in _workers) worker.RequestStop();
-                        if (_workers.All(worker => worker.Pending == 0)) break;
-                    }
-                    if (_maxWorkerReplacements > 0) Recover();
-                }
+            while (DrainStep(wasRunning, transfers))
                 await Task.Delay(5).ConfigureAwait(false);
-            }
         }
         catch (Exception error)
         {
@@ -194,13 +207,13 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
         lock (_lifecycle)
         {
             var failures = _workers.Select(worker => worker.Failure).OfType<Exception>().ToList();
-            if (_recoveryError is not null && !failures.Contains(_recoveryError)) failures.Add(_recoveryError);
-            if (failures.Count > 0)
+            Guard.When(_recoveryError is not null && !failures.Contains(_recoveryError), () => failures.Add(_recoveryError!));
+            Guard.When(failures.Count > 0, () =>
             {
                 _phase = LifecyclePhase.Faulted;
                 throw new AggregateException("Game execution failed; pending work was not completed.", failures);
-            }
-            if (wasRunning) _stoppedRoutes = _routes.ToDictionary(pair => pair.Key, pair => pair.Value.Owner.Id);
+            });
+            Guard.When(wasRunning, () => _stoppedRoutes = _routes.ToDictionary(pair => pair.Key, pair => pair.Value.Owner.Id));
             _phase = LifecyclePhase.Stopped;
         }
     }
@@ -215,10 +228,10 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
         {
             lock (server._lifecycle)
             {
-                if (!server._routes.TryGetValue(gameId, out var route))
-                    throw new InvalidOperationException(SubmissionReasons.UnknownGame);
-                if (count > route.Owner.Capacity - route.Owner.Pending)
-                    throw new InvalidOperationException(SubmissionReasons.QueueFull);
+                var found = server._routes.TryGetValue(gameId, out var route);
+                Guard.Require(found, () => new InvalidOperationException(SubmissionReasons.UnknownGame));
+                Guard.Reject(count > route!.Owner.Capacity - route.Owner.Pending,
+                    () => new InvalidOperationException(SubmissionReasons.QueueFull));
                 Receive(first);
                 route.ChargeDeferred(count - 1);
                 return new ReservedCommands(server, route, this, count - 1);
@@ -235,7 +248,7 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
         {
             lock (server._lifecycle)
             {
-                if (remaining == 0) throw new InvalidOperationException("No reserved commands.");
+                Guard.Require(remaining > 0, () => new InvalidOperationException("No reserved commands."));
                 route.ChargeDeferred(-1);
                 try { receiver.Receive(command); }
                 catch

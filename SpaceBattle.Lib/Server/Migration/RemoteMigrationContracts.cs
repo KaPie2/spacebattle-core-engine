@@ -45,12 +45,12 @@ public sealed record GameMigrationPackage(
         ArgumentException.ThrowIfNullOrWhiteSpace(OperationId);
         ArgumentException.ThrowIfNullOrWhiteSpace(GameId);
         ArgumentException.ThrowIfNullOrWhiteSpace(SourceServerId);
-        if (TargetServerId != serverId || SourceServerId == serverId)
-            throw new ArgumentException("Invalid migration destination.");
-        if (FormatVersion != ServerSnapshotReader.SupportedFormatVersion || Generation < 0)
-            throw new ArgumentException("Invalid snapshot version or game generation.");
-        if (State?.Objects is null || State.PendingCommands is { Count: > 0 })
-            throw new ArgumentException("Migration requires a snapshot after draining the game.");
+        Guard.Reject(TargetServerId != serverId || SourceServerId == serverId,
+            () => new ArgumentException("Invalid migration destination."));
+        Guard.Reject(FormatVersion != ServerSnapshotReader.SupportedFormatVersion || Generation < 0,
+            () => new ArgumentException("Invalid snapshot version or game generation."));
+        Guard.Reject(State?.Objects is null || State.PendingCommands is { Count: > 0 },
+            () => new ArgumentException("Migration requires a snapshot after draining the game."));
     }
 }
 
@@ -75,16 +75,16 @@ public sealed record MigrationResult(
 {
     public static MigrationResult FromAck(GameMigrationPackage package, RemoteMigrationAck? ack)
     {
-        if (ack is null || ack.OperationId != package.OperationId)
-            return new(package.OperationId, package.GameId, package.TargetServerId, MigrationStatus.Indeterminate);
-
-        var status = ack.Status switch
-        {
-            RemoteAckStatus.Accepted or RemoteAckStatus.AlreadyAccepted => MigrationStatus.Completed,
-            RemoteAckStatus.Rejected => MigrationStatus.Rejected,
-            _ => MigrationStatus.Indeterminate
-        };
-        return new(package.OperationId, package.GameId, package.TargetServerId, status, ack.Reason);
+        var validAck = ack is not null && ack.OperationId == package.OperationId;
+        var status = validAck
+            ? ack!.Status switch
+            {
+                RemoteAckStatus.Accepted or RemoteAckStatus.AlreadyAccepted => MigrationStatus.Completed,
+                RemoteAckStatus.Rejected => MigrationStatus.Rejected,
+                _ => MigrationStatus.Indeterminate
+            }
+            : MigrationStatus.Indeterminate;
+        return new(package.OperationId, package.GameId, package.TargetServerId, status, validAck ? ack!.Reason : null);
     }
 
     // NotFound alone cannot rule out a delayed request arriving after the lookup.

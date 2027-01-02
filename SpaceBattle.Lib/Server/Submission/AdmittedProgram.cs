@@ -26,16 +26,20 @@ public sealed class AdmittedProgram : IDisposable
     {
         lock (_gate)
         {
-            if (_next == _steps.Count) return false;
-            try { _slots.Receive(_steps[_next].Command); }
-            catch (InvalidOperationException failure)
-            {
-                Cancel(failure.Message);
-                return false;
-            }
-            _next++;
-            return true;
+            return _next < _steps.Count && TrySubmitCurrentLocked();
         }
+    }
+
+    private bool TrySubmitCurrentLocked()
+    {
+        try { _slots.Receive(_steps[_next].Command); }
+        catch (InvalidOperationException failure)
+        {
+            Cancel(failure.Message);
+            return false;
+        }
+        _next++;
+        return true;
     }
 
     public void Dispose()

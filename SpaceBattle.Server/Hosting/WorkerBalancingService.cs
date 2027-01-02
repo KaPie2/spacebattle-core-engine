@@ -18,12 +18,18 @@ internal sealed class WorkerBalancingService(GameServerRuntime runtime, WorkerBa
         using var timer = new PeriodicTimer(interval);
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
-            var move = balancer.Observe(runtime.Workers());
-            if (move is null) continue;
-            if (await runtime.TryBalanceAsync(move))
-                logger.LogInformation("Balanced game {GameId} from {Source} to {Target}", move.GameId, move.Source, move.Target);
-            else
-                logger.LogDebug("Skipped balance of {GameId} from {Source} to {Target}", move.GameId, move.Source, move.Target);
+            await (balancer.Observe(runtime.Workers()) is { } move
+                ? TryBalanceMoveAsync(move)
+                : Task.CompletedTask);
         }
+    }
+
+    private async Task TryBalanceMoveAsync(WorkerMove move)
+    {
+        var balanced = await runtime.TryBalanceAsync(move);
+        Action logOutcome = balanced
+            ? () => logger.LogInformation("Balanced game {GameId} from {Source} to {Target}", move.GameId, move.Source, move.Target)
+            : () => logger.LogDebug("Skipped balance of {GameId} from {Source} to {Target}", move.GameId, move.Source, move.Target);
+        logOutcome();
     }
 }

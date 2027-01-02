@@ -42,24 +42,16 @@ public sealed class ScheduledGame : IScheduledGame, ICommandReceiver
         _commands.Enqueue(command);
     }
 
-    public void Execute()
-    {
-        if (HasWork)
-        {
-            _scopedQuantum.Execute();
-        }
-    }
+    public void Execute() => Guard.When(HasWork, () => _scopedQuantum.Execute());
 
     private void ExecuteQuantum()
     {
         long startedAt = _clock.GetTimestamp();
-        while (_commands.TryDequeue(out var command))
+        bool withinBudget = true;
+        while (withinBudget && _commands.TryDequeue(out var command))
         {
             CommandExecution.Execute(command, _exceptionHandler);
-            if (_clock.GetElapsedTime(startedAt) >= _quantum)
-            {
-                break;
-            }
+            withinBudget = _clock.GetElapsedTime(startedAt) < _quantum;
         }
     }
 

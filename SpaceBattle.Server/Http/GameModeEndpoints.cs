@@ -14,11 +14,11 @@ public static class GameModeEndpoints
         {
             lock (modes.GameGate)
             {
-                if (!runtime.TryGet(id, out _))
-                    return Results.NotFound(new GameProgramResponseDto(false, SubmissionReasons.UnknownGame));
-                if (migration?.ExportTarget(id) is not null)
-                    return Results.Conflict(new GameProgramResponseDto(false, SubmissionReasons.Migrating));
-                return action();
+                return !runtime.TryGet(id, out _)
+                    ? Results.NotFound(new GameProgramResponseDto(false, SubmissionReasons.UnknownGame))
+                    : migration?.ExportTarget(id) is not null
+                        ? Results.Conflict(new GameProgramResponseDto(false, SubmissionReasons.Migrating))
+                        : action();
             }
         }
 
@@ -26,21 +26,7 @@ public static class GameModeEndpoints
         {
             try
             {
-                Task<T> pending;
-                lock (modes.GameGate)
-                {
-                    if (migration?.ExportTarget(id) is not null)
-                        return Results.Conflict(new GameProgramResponseDto(false, SubmissionReasons.Migrating));
-                    if (!runtime.TryGet(id, out _))
-                        return Results.NotFound(new GameProgramResponseDto(false, SubmissionReasons.UnknownGame));
-                    var apply = prepare();
-                    pending = runtime.ChangeAsync(id, () =>
-                    {
-                        lock (modes.GameGate) return apply();
-                    });
-                }
-                // Never wait for the owner while holding the migration lock.
-                return Results.Ok(await pending);
+                return await ExecuteLockedChangeAsync(id, prepare);
             }
             catch (ArgumentException error)
             {
@@ -51,6 +37,29 @@ public static class GameModeEndpoints
                 return ProgramResponse(new(false, error.Message));
             }
         }
+
+        async Task<IResult> ExecuteLockedChangeAsync<T>(string id, Func<Func<T>> prepare)
+        {
+            Task<T>? pending = null;
+            IResult? blocked = null;
+            lock (modes.GameGate)
+            {
+                blocked = migration?.ExportTarget(id) is not null
+                    ? Results.Conflict(new GameProgramResponseDto(false, SubmissionReasons.Migrating))
+                    : !runtime.TryGet(id, out _)
+                        ? Results.NotFound(new GameProgramResponseDto(false, SubmissionReasons.UnknownGame))
+                        : null;
+                pending = blocked is null ? ScheduleChange(id, prepare()) : null;
+            }
+            // Never wait for the owner while holding the migration lock.
+            return blocked ?? Results.Ok(await pending!);
+        }
+
+        Task<T> ScheduleChange<T>(string id, Func<T> apply) =>
+            runtime.ChangeAsync(id, () =>
+            {
+                lock (modes.GameGate) return apply();
+            });
 
         Task<IResult> Mode(string id, SetGameModeRequestDto request) =>
             Change(id, () => modes.PrepareMode(id, request));
@@ -84,24 +93,24 @@ public static class GameModeEndpoints
 
         app.MapPost("/games/{id}/program", async Task<IResult> (string id, GameProgramRequestDto request) =>
         {
-            if (migration?.Proxy(id) is { } proxy)
-                return ProgramResponse(await proxy.StartProgramAsync(request));
-            return WithLocalGame(id, () => ProgramResponse(modes.StartProgram(id, request)));
+            return migration?.Proxy(id) is { } proxy
+                ? ProgramResponse(await proxy.StartProgramAsync(request))
+                : WithLocalGame(id, () => ProgramResponse(modes.StartProgram(id, request)));
         }).WithMetadata(new PlayerAction());
     }
 
     internal static IResult ProgramResponse(GameProgramResponseDto result)
     {
-        if (result.Accepted) return Results.Accepted(value: result);
-        var status = result.Reason switch
-        {
-            SubmissionReasons.UnknownGame => 404,
-            SubmissionReasons.ChangingGame or SubmissionReasons.StaleGeneration or SubmissionReasons.Migrating or SubmissionReasons.ResultChannelUnavailable => 409,
-            SubmissionReasons.QueueFull or SubmissionReasons.ResultChannelFull => 429,
-            SubmissionReasons.DeliveryUncertain => 502,
-            SubmissionReasons.ServerStopped => 503,
-            _ => 400
-        };
-        return Results.Json(result, statusCode: status);
+        return result.Accepted
+            ? Results.Accepted(value: result)
+            : Results.Json(result, statusCode: result.Reason switch
+            {
+                SubmissionReasons.UnknownGame => 404,
+                SubmissionReasons.ChangingGame or SubmissionReasons.StaleGeneration or SubmissionReasons.Migrating or SubmissionReasons.ResultChannelUnavailable => 409,
+                SubmissionReasons.QueueFull or SubmissionReasons.ResultChannelFull => 429,
+                SubmissionReasons.DeliveryUncertain => 502,
+                SubmissionReasons.ServerStopped => 503,
+                _ => 400
+            });
     }
 }

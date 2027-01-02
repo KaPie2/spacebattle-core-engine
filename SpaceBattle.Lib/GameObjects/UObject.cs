@@ -14,31 +14,19 @@ public class UObject : IUObject
 
     public UObject(IDictionary<string, object> initialProperties)
     {
-        if (initialProperties is null)
-        {
-            throw new ArgumentNullException(nameof(initialProperties));
-        }
-
+        ArgumentNullException.ThrowIfNull(initialProperties);
         _properties = new Dictionary<string, object>(initialProperties);
     }
 
     public object GetProperty(string key)
     {
-        if (key is null)
-        {
-            throw new ArgumentNullException(nameof(key));
-        }
-
+        ArgumentNullException.ThrowIfNull(key);
         return _properties[key];
     }
 
     public void SetProperty(string key, object value)
     {
-        if (key is null)
-        {
-            throw new ArgumentNullException(nameof(key));
-        }
-
+        ArgumentNullException.ThrowIfNull(key);
         _properties[key] = value ?? throw new ArgumentNullException(nameof(value));
     }
 
@@ -55,18 +43,11 @@ public class UObject : IUObject
 
     public void Add(string key, object value)
     {
-        if (key is null)
-        {
-            throw new ArgumentNullException(nameof(key));
-        }
-
+        ArgumentNullException.ThrowIfNull(key);
         _properties.Add(key, value ?? throw new ArgumentNullException(nameof(value)));
     }
 
-    public void Add(KeyValuePair<string, object> item)
-    {
-        Add(item.Key, item.Value);
-    }
+    public void Add(KeyValuePair<string, object> item) => Add(item.Key, item.Value);
 
     public void Clear() => _properties.Clear();
 

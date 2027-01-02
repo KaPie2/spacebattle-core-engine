@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using SpaceBattle.Lib;
 using SpaceBattle.Lib.Server;
 
 namespace SpaceBattle.Server;
@@ -22,43 +23,7 @@ public static class MigrationEndpoints
         async Task<IResult> Start(TransferRequest request) =>
             Results.Json(await service.TransferAsync(request.GameId, request.TargetServerId));
 
-        if (settings.LocalMonitor)
-        {
-            var laptops = !string.IsNullOrEmpty(settings.PeerFingerprint);
-            var peers = settings.Peers.Where(p => laptops || new Uri(p.Value).IsLoopback)
-                .ToDictionary(p => p.Key, p => laptops ? "" : p.Value);
-            transfers.MapGet("/monitor/peers", () => Results.Ok(peers));
-            transfers.MapGet("/monitor/pending", () => Results.Ok(service.PendingExports()));
-            var monitor = transfers.MapGroup("/monitor");
-            monitor.AddEndpointFilter(async (call, next) =>
-            {
-                var context = call.HttpContext;
-                var http = context.Request;
-                var remote = context.Connection.RemoteIpAddress;
-                if (remote is null || !System.Net.IPAddress.IsLoopback(remote) ||
-                    http.Host.Host != "127.0.0.1" || http.Headers.Origin.ToString() != $"{http.Scheme}://{http.Host}")
-                    return Results.StatusCode(403);
-                try { return await next(call); }
-                catch (IOException error) when (error.InnerException is HttpRequestException failure)
-                {
-                    app.Logger.LogWarning(error, "Monitor transfer failed");
-                    var reason = failure.StatusCode == System.Net.HttpStatusCode.Unauthorized
-                        ? "Сервер отклонил ключ подключения"
-                        : failure.HttpRequestError == HttpRequestError.SecureConnectionError
-                            ? "Ошибка HTTPS. Проверьте код подключения и время на ноутбуках"
-                            : "Нет связи со вторым сервером. Проверьте Wi-Fi и порт 5443";
-                    return Results.Text(reason, statusCode: 502);
-                }
-            });
-            monitor.MapPost("/transfer", async Task<IResult> (TransferRequest request) =>
-            {
-                if (string.IsNullOrEmpty(request.TargetServerId) || !peers.ContainsKey(request.TargetServerId))
-                    return Results.BadRequest();
-                return Results.Json(await service.TransferFromMonitorAsync(request.GameId, request.TargetServerId));
-            });
-            monitor.MapPost("/resolve/{operationId}", async (string operationId) =>
-                Results.Json(await service.ResolveFromMonitorAsync(operationId)));
-        }
+        Guard.When(settings.LocalMonitor, () => MapLocalMonitor(app, transfers, settings, service));
 
         var routes = transfers.MapGroup("/internal/transfers");
         var key = SHA256.HashData(Encoding.UTF8.GetBytes(settings.SharedKey));
@@ -77,5 +42,56 @@ public static class MigrationEndpoints
         var play = routes.MapGroup("/play");
         play.MapPost("/execute", (ProxySubmission request) => service.ReceiveProxy(request));
         return play;
+    }
+
+    private static void MapLocalMonitor(
+        WebApplication app,
+        RouteGroupBuilder transfers,
+        MigrationOptions settings,
+        ServerMigrationService service)
+    {
+        var laptops = !string.IsNullOrEmpty(settings.PeerFingerprint);
+        var peers = settings.Peers.Where(p => laptops || new Uri(p.Value).IsLoopback)
+            .ToDictionary(p => p.Key, p => laptops ? "" : p.Value);
+        transfers.MapGet("/monitor/peers", () => Results.Ok(peers));
+        transfers.MapGet("/monitor/pending", () => Results.Ok(service.PendingExports()));
+        var monitor = transfers.MapGroup("/monitor");
+        monitor.AddEndpointFilter(async (call, next) =>
+        {
+            var context = call.HttpContext;
+            var http = context.Request;
+            var remote = context.Connection.RemoteIpAddress;
+            var allowed = remote is not null && System.Net.IPAddress.IsLoopback(remote) &&
+                http.Host.Host == "127.0.0.1" && http.Headers.Origin.ToString() == $"{http.Scheme}://{http.Host}";
+            return !allowed
+                ? Results.StatusCode(403)
+                : await ExecuteMonitorCallAsync(app.Logger, call, next);
+        });
+        monitor.MapPost("/transfer", async Task<IResult> (TransferRequest request) =>
+        {
+            return string.IsNullOrEmpty(request.TargetServerId) || !peers.ContainsKey(request.TargetServerId)
+                ? Results.BadRequest()
+                : Results.Json(await service.TransferFromMonitorAsync(request.GameId, request.TargetServerId));
+        });
+        monitor.MapPost("/resolve/{operationId}", async (string operationId) =>
+            Results.Json(await service.ResolveFromMonitorAsync(operationId)));
+    }
+
+    private static async ValueTask<object?> ExecuteMonitorCallAsync(
+        ILogger logger,
+        EndpointFilterInvocationContext call,
+        EndpointFilterDelegate next)
+    {
+        try { return await next(call); }
+        catch (IOException error) when (error.InnerException is HttpRequestException failure)
+        {
+            logger.LogWarning(error, "Monitor transfer failed");
+            var reason = failure.StatusCode == System.Net.HttpStatusCode.Unauthorized
+                ? "Сервер отклонил ключ подключения"
+                : failure.HttpRequestError == HttpRequestError.SecureConnectionError
+                    ? "Ошибка HTTPS. Проверьте код подключения и время на ноутбуках"
+                    : "Нет связи со вторым сервером. Проверьте Wi-Fi и порт 5443";
+            return Results.Text(reason, statusCode: 502);
+        }
     }
 }

@@ -10,15 +10,15 @@ public class NVector
 
     public NVector(params int[] coords)
     {
+        ArgumentNullException.ThrowIfNull(coords);
         _coords = (int[])coords.Clone();
     }
 
     public static NVector operator +(NVector a, NVector b)
     {
-        if (a.Size != b.Size)
-        {
-            throw new ArgumentException("Dimensions are not compatible");
-        }
+        ArgumentNullException.ThrowIfNull(a);
+        ArgumentNullException.ThrowIfNull(b);
+        Guard.Require(a.Size == b.Size, () => new ArgumentException("Dimensions are not compatible"));
 
         int[] res = new int[a.Size];
         for (int i = 0; i < a.Size; i++)
@@ -29,26 +29,13 @@ public class NVector
         return new NVector(res);
     }
 
-    public static bool operator ==(NVector a, NVector b)
-    {
-        if (ReferenceEquals(a, b)) return true;
-        if (ReferenceEquals(a, null) || ReferenceEquals(b, null)) return false;
+    public static bool operator ==(NVector? a, NVector? b) =>
+        ReferenceEquals(a, b) || (a is not null && b is not null && a.Equals(b));
 
-        return a.Equals(b);
-    }
+    public static bool operator !=(NVector? a, NVector? b) => !(a == b);
 
-    public static bool operator !=(NVector a, NVector b)
-    {
-        return !(a == b);
-    }
-
-    public override bool Equals(object? obj)
-    {
-        if (obj is not NVector other) return false;
-        if (this.Size != other.Size) return false;
-
-        return _coords.SequenceEqual(other._coords);
-    }
+    public override bool Equals(object? obj) =>
+        obj is NVector other && Size == other.Size && _coords.SequenceEqual(other._coords);
 
     public override int GetHashCode()
     {
