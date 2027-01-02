@@ -33,27 +33,35 @@ public class MoveShipCommand : ICommand
     public void Execute()
     {
         var target = _state ?? new Dictionary<string, object>(StringComparer.Ordinal);
-        target["Position"] = _ship.Position;
-        target["Velocity"] = _ship.Velocity;
-        target["Angle"] = _ship.Angle;
-        target["AngleVelocity"] = _ship.AngleVelocity;
-        target["FuelLevel"] = _ship.FuelLevel;
-        target["FuelConsumption"] = _ship.FuelConsumption;
+        // An empty external projection starts at the ship's pre-move state.
+        if (_state is { Count: 0 })
+        {
+            SaveProjection(target, _ship.Position, _ship.FuelLevel, null);
+        }
 
+        var newPos = _ship.Position + _ship.Velocity;
+        _motionPolicy.ValidateMove(_ship.Position, _ship.Velocity, newPos);
+        var newFuel = _fuelPolicy.NextFuelLevel(_ship);
+        ArgumentOutOfRangeException.ThrowIfNegative(newFuel);
+
+        SaveProjection(target, newPos, newFuel, _beforeCommit);
+        _ship.ApplyTransactionalMove(newPos, newFuel);
+    }
+
+    private void SaveProjection(IDictionary<string, object> target, NVector position, int fuel, Action? beforeCommit)
+    {
         _transactions.BeginTransaction(target);
         try
         {
-            var newPos = _ship.Position + _ship.Velocity;
-            _motionPolicy.ValidateMove(_ship.Position, _ship.Velocity, newPos);
-            _transactions.SetProperty("Position", newPos);
+            _transactions.SetProperty("Position", position);
+            _transactions.SetProperty("FuelLevel", fuel);
+            _transactions.SetProperty("Velocity", _ship.Velocity);
+            _transactions.SetProperty("Angle", _ship.Angle);
+            _transactions.SetProperty("AngleVelocity", _ship.AngleVelocity);
+            _transactions.SetProperty("FuelConsumption", _ship.FuelConsumption);
 
-            var newFuel = _fuelPolicy.NextFuelLevel(_ship);
-            _transactions.SetProperty("FuelLevel", newFuel);
-
-            _beforeCommit?.Invoke();
-
+            beforeCommit?.Invoke();
             _transactions.Commit();
-            _ship.ApplyTransactionalMove(newPos, newFuel);
         }
         catch
         {

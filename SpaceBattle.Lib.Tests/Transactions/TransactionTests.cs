@@ -6,6 +6,63 @@ namespace SpaceBattle.Lib.Tests;
 public class TransactionTests
 {
     [Fact]
+    public void CommitRestoresNullAndRemovesInsertedKeyWhenSetterThrowsAfterWriting()
+    {
+        var state = new FaultingDictionary { ["existing"] = null! };
+        var failure = new InvalidOperationException();
+        state.AfterWrite = key =>
+        {
+            if (key == "inserted")
+            {
+                throw failure;
+            }
+        };
+        var manager = new TransactionManager();
+        manager.BeginTransaction(state);
+        manager.SetProperty("existing", 1);
+        manager.SetProperty("inserted", 2);
+
+        Assert.Same(failure, Assert.Throws<InvalidOperationException>(manager.Commit));
+        Assert.False(manager.InTransaction);
+        Assert.Empty(manager.PendingUpdates);
+        Assert.Single(state);
+        Assert.Null(manager.GetProperty<object>("existing"));
+    }
+
+    [Fact]
+    public void CommitReportsBothFailuresAndContinuesRestoringOtherKeys()
+    {
+        var state = new FaultingDictionary { ["a"] = 1, ["b"] = 2 };
+        var failure = new InvalidOperationException();
+        var restoreFailure = new InvalidOperationException();
+        state.AfterWrite = key =>
+        {
+            if (key == "b")
+            {
+                state.BeforeWrite = k =>
+                {
+                    if (k == "b")
+                    {
+                        throw restoreFailure;
+                    }
+                };
+                throw failure;
+            }
+        };
+        var manager = new TransactionManager();
+        manager.BeginTransaction(state);
+        manager.SetProperty("a", 3);
+        manager.SetProperty("b", 4);
+
+        var error = Assert.Throws<AggregateException>(manager.Commit);
+        Assert.Equal(new[] { failure, restoreFailure }, error.InnerExceptions);
+        Assert.Equal(1, state["a"]);
+        Assert.Equal(4, state["b"]);
+        Assert.False(manager.InTransaction);
+        Assert.Empty(manager.PendingUpdates);
+    }
+
+    [Fact]
     public void TransactionManager_Rollback_RestoresOriginalState_OnMacroFailure()
     {
         // T3.5: TransactionManager_Rollback_RestoresOriginalState_OnMacroFailure (проверка отката координат)

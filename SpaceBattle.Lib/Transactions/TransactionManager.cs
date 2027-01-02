@@ -64,16 +64,64 @@ public class TransactionManager : ITransactionManager
             return;
         }
 
-        foreach (var kvp in _pendingUpdates)
+        var undo = new Stack<(string Key, bool Existed, object? Value)>(_pendingUpdates.Count);
+        try
         {
-            _target[kvp.Key] = kvp.Value;
+            foreach (var (key, value) in _pendingUpdates)
+            {
+                var existed = _target.TryGetValue(key, out var previous);
+                // A custom setter can throw after changing the value.
+                undo.Push((key, existed, previous));
+                _target[key] = value;
+            }
         }
+        catch (Exception failure)
+        {
+            var errors = new List<Exception> { failure };
+            foreach (var (key, existed, previous) in undo)
+            {
+                try
+                {
+                    Restore(_target, key, existed, previous);
+                }
+                catch (Exception restoreFailure)
+                {
+                    errors.Add(restoreFailure);
+                }
+            }
 
-        _pendingUpdates.Clear();
-        _inTransaction = false;
+            if (errors.Count > 1)
+            {
+                throw new AggregateException("Не удалось полностью восстановить состояние.", errors);
+            }
+
+            throw;
+        }
+        finally
+        {
+            ClearTransaction();
+        }
     }
 
-    public void Rollback()
+    private static void Restore(IDictionary<string, object> target, string key, bool existed, object? previous)
+    {
+        var present = target.TryGetValue(key, out var current);
+        if (existed)
+        {
+            if (!present || !ReferenceEquals(current, previous))
+            {
+                target[key] = previous!;
+            }
+        }
+        else if (present && !target.Remove(key))
+        {
+            throw new InvalidOperationException($"Не удалось удалить свойство {key}.");
+        }
+    }
+
+    public void Rollback() => ClearTransaction();
+
+    private void ClearTransaction()
     {
         _pendingUpdates.Clear();
         _inTransaction = false;
