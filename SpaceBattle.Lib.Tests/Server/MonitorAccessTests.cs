@@ -35,6 +35,21 @@ public sealed partial class HttpServerTests
     }
 
     [Theory]
+    [InlineData(15, false)]
+    [InlineData(16, true)]
+    [InlineData(256, true)]
+    [InlineData(257, false)]
+    public async Task RoleCodeLengthLimitsAreInclusive(int length, bool valid)
+    {
+        await using var app = WebApplication.CreateBuilder().Build();
+        app.Configuration["Access:PlayerCode"] = new string('~', length);
+        app.Configuration["Access:AdminCode"] = new string('!', 16);
+        if (valid) app.MapMonitorAccess();
+        else Assert.Throws<ArgumentException>(() => app.MapMonitorAccess());
+    }
+
+    [Theory]
+    [InlineData("non-ascii-code-Ж1234", typeof(ArgumentException))]
     [InlineData("short", typeof(ArgumentException))]
     [InlineData("invalid code with spaces", typeof(ArgumentException))]
     [InlineData("identical-test-code", typeof(InvalidOperationException))]

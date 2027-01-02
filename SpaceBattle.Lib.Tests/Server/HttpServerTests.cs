@@ -245,15 +245,22 @@ public sealed partial class HttpServerTests
             var submissions = new CommandSubmissionService(validator,
                 overrideFactory ?? gameFactory.CreateCommandFactory(), Runtime,
                 new CommandResultTracking(Results, handler, error => log(error.ToString())));
+            var modes = new GameModeRegistry(options, gameFactory, submissions);
+            gameFactory.OnGameFinished = (id, _) => modes.FinishGame(id);
             if (migration is not null)
             {
                 _transport = new HttpMigrationTransport(migration, options.ServerId);
-                Migration = new ServerMigrationService(migration, options, Runtime, gameFactory, validator, submissions, _transport, results: Results);
+                Migration = new ServerMigrationService(migration, options, Runtime, gameFactory, validator, submissions, _transport, modes, Results);
             }
             App = ServerApplication.Build(builder, Runtime, submissions, Results,
-                TimeSpan.FromMilliseconds(options.ResultSendTimeoutMilliseconds), () => recovery.SaveAfterStopAsync(Runtime), Migration);
+                TimeSpan.FromMilliseconds(options.ResultSendTimeoutMilliseconds), () =>
+                {
+                    modes.StopAll();
+                    return recovery.SaveAfterStopAsync(Runtime);
+                }, Migration);
             var play = migration is null ? null : MigrationEndpoints.Map(App, migration, Migration!);
-            App.MapState(Runtime, options, gameFactory, migration: Migration, play: play);
+            App.MapModes(Runtime, modes, Migration, play);
+            App.MapState(Runtime, options, gameFactory, modes, Migration, play);
         }
 
         public static async Task<RunningServer> Start(GameServerOptions options, IGameCommandFactory? factory = null,

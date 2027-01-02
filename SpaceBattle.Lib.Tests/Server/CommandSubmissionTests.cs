@@ -12,6 +12,34 @@ public sealed class CommandSubmissionTests
         new(gameId, "Move", JsonDocument.Parse("{}").RootElement, generation, "cmd-1");
 
     [Fact]
+    public void MissingDependenciesFailBeforeAnyRequest()
+    {
+        var validator = new CommandRequestValidator();
+        var factory = Mock.Of<IGameCommandFactory>();
+        var registry = Mock.Of<IGameReceiverRegistry>();
+        Assert.Throws<ArgumentNullException>("validator", () => new CommandSubmissionService(null!, factory, registry));
+        Assert.Throws<ArgumentNullException>("factory", () => new CommandSubmissionService(validator, null!, registry));
+        Assert.Throws<ArgumentNullException>("registry", () => new CommandSubmissionService(validator, factory, null!));
+
+        var channels = Mock.Of<ICommandResultChannels>();
+        static ICommand Handler(ICommand command, Exception _) => command;
+        Assert.Throws<ArgumentNullException>("channels", () => new CommandResultTracking(null!, Handler, _ => { }));
+        Assert.Throws<ArgumentNullException>("handler", () => new CommandResultTracking(channels, null!, _ => { }));
+        Assert.Throws<ArgumentNullException>("logHandlerFailure", () => new CommandResultTracking(channels, Handler, null!));
+    }
+
+    [Fact]
+    public void BlankCommandRejectedBeforeRouting()
+    {
+        var service = new CommandSubmissionService(new CommandRequestValidator(),
+            new Mock<IGameCommandFactory>(MockBehavior.Strict).Object, new Mock<IGameReceiverRegistry>(MockBehavior.Strict).Object);
+        var result = service.Submit(Request() with { Command = " " });
+        Assert.False(result.Accepted);
+        Assert.Equal("cmd-1", result.CommandId);
+        Assert.Equal("Command is required.", result.Reason);
+    }
+
+    [Fact]
     public void ValidatorRejectsMissingGame()
     {
         var result = new CommandRequestValidator().Validate(Request(""));

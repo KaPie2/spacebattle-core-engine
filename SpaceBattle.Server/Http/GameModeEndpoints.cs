@@ -81,7 +81,7 @@ public static class GameModeEndpoints
         }).WithMetadata(new PlayerAction());
     }
 
-    private static IResult ProgramResponse(GameProgramResponseDto result)
+    internal static IResult ProgramResponse(GameProgramResponseDto result)
     {
         if (result.Accepted) return Results.Accepted(value: result);
         var status = result.Reason switch

@@ -112,6 +112,9 @@ flowchart LR
 ## HTTP-хост в рабочем дереве
 
 - [Проверка ролей](../SpaceBattle.Server/Http/MonitorAccess.cs) и [тесты доступа](../SpaceBattle.Lib.Tests/Server/MonitorAccessTests.cs).
+- [Правила, DSL и аргументы команд](../SpaceBattle.Lib.Tests/Server/RuleBoundaryTests.cs), [запуск сервера и LaptopDemo](../SpaceBattle.Lib.Tests/Server/ServerConfigurationTests.cs).
+- [Режимы игры и бот](../SpaceBattle.Lib.Tests/Server/ModeBoundaryTests.cs), [стрельба и столкновения](../SpaceBattle.Lib.Tests/Server/CombatBoundaryTests.cs), [здоровье и очередь в снимках](../SpaceBattle.Lib.Tests/Server/SnapshotBoundaryTests.cs).
+- [Права после переноса, отказы прокси и резервирование результатов](../SpaceBattle.Lib.Tests/Server/ProxyBoundaryTests.cs) проверяются через локальные HTTP-серверы.
 - Вход и запуск: [Program](../SpaceBattle.Server/Program.cs), [CommandEndpoint](../SpaceBattle.Server/Http/CommandEndpoint.cs), [инструкция запуска](../README.md).
 - Сборка и конфигурация: [ServerApplication](../SpaceBattle.Server/Hosting/ServerApplication.cs), [ConfiguredGameFactory](../SpaceBattle.Server/Composition/ConfiguredGameFactory.cs), [GameServerOptions](../SpaceBattle.Server/Configuration/GameServerOptions.cs).
 - [GameServerLifetime](../SpaceBattle.Server/Hosting/GameServerLifetime.cs) запускает и останавливает [GameServerRuntime](../SpaceBattle.Lib/Server/Runtime/GameServerRuntime.cs). Переходы [WorkerHost](../SpaceBattle.Lib/Server/Runtime/WorkerHost.cs) проверяются в [WorkerLifecycleTests](../SpaceBattle.Lib.Tests/Threading/WorkerLifecycleTests.cs).
