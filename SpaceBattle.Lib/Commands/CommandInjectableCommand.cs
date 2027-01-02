@@ -2,11 +2,11 @@ namespace SpaceBattle.Lib;
 
 public class CommandInjectableCommand : ICommand, ICommandInjectable
 {
-    private ICommand? _command;
+    private volatile ICommand? _command;
 
     public void Inject(ICommand command)
     {
-        _command = command;
+        _command = command ?? throw new ArgumentNullException(nameof(command));
     }
 
     public void Execute()

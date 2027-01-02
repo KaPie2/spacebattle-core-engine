@@ -6,7 +6,7 @@ public class StopCommand : ICommand
 
     public StopCommand(ICommandInjectable injectableCommand)
     {
-        _injectableCommand = injectableCommand;
+        _injectableCommand = injectableCommand ?? throw new ArgumentNullException(nameof(injectableCommand));
     }
 
     public void Execute()

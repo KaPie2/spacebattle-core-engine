@@ -61,5 +61,20 @@ public class RegisterIoCDependencyActionsStopTests : IDisposable
         mockInjectable.Verify(i => i.Inject(It.IsAny<EmptyCommand>()), Times.Once);
     }
 
+    [Fact]
+    public void StopByDescriptorIsRepeatableAndMissingTargetIsRejected()
+    {
+        new RegisterIoCDependencyActionsStop().Execute();
+        var target = new Mock<ICommandInjectable>();
+        var order = new Dictionary<string, object> { ["descriptor"] = target.Object };
+        var stop = Ioc.Resolve<ICommand>("Actions.Stop", order);
+        stop.Execute();
+        stop.Execute();
+        target.Verify(t => t.Inject(It.IsAny<EmptyCommand>()), Times.Exactly(2));
+        Assert.Throws<ArgumentNullException>(() => new StopCommand(null!));
+        Assert.Throws<KeyNotFoundException>(() =>
+            Ioc.Resolve<ICommand>("Actions.Stop", new Dictionary<string, object>()));
+    }
+
     public void Dispose() => _scope.Dispose();
 }

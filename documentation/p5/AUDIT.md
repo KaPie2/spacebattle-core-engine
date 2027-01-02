@@ -2,7 +2,7 @@
 
 **02.01.2027 · feature/access-roles · рабочее дерево поверх edd659d · Windows · .NET SDK 8.0.400**
 
-**П5 открыт.** Шесть направлений [плана](../../ROADMAP.md) воспроизводятся на одной машине. Повторный аудит подтвердил исправление D1–D3. Дополнительно исправлен D4. Для D5 добавлены отдельные регрессионные тесты. Для полного объёма ядра остаются пробелы в геометрии, коллизиях и длительных действиях. Дополнительные условия преподавателя пока неизвестны.
+**П5 открыт.** Шесть направлений [плана](../../ROADMAP.md) воспроизводятся на одной машине. Исправления D1–D6 и цикл длительного действия К4 покрыты регрессиями. Остаются проверка транзакций, предрасчёт коллизий и контракт генератора. Дополнительные условия преподавателя пока неизвестны.
 
 Проверена рабочая ветка с ролями и расширенными тестами. Выводы относятся к этой версии. Основание — [спецификация](../PROJECT_SPEC.md), [решения команды](../../DECISIONS.md), [контракты](../CONTRACTS.md), исходники и локальные запуски. [Сводка с результатами](../CURRENT_STATE.md). Статус «подтверждено» ниже относится к указанному сценарию. Риски по коду и вопросы объёма отделены от воспроизведённых дефектов.
 
@@ -67,7 +67,7 @@
 | АР-08, ЯД-07 | [Обработчик](../../SpaceBattle.Lib/IoC/ExceptionhandlerRouter.cs) ищет типы команды и ошибки, затем использует LogExceptionCommand. [Program](../../SpaceBattle.Server/Program.cs) регистрирует Logger.Log. [Тесты роутера](../../SpaceBattle.Lib.Tests/ExceptionHandlerRouterTests.cs) и [повтора](../../SpaceBattle.Lib.Tests/RepeatOnceCommandTests.cs) проверяют выбор реакции. Общая политика повторов в хосте не включена. [Остановка GameThread](../../SpaceBattle.Lib.Tests/Threading/ThreadStopCommandsTests.cs) проверяется отдельно от [остановки сервера](../../SpaceBattle.Server/Hosting/ServerApplication.cs). |
 | АР-09/10/11, П2–П4 | [Экспорт](../../SpaceBattle.Lib/Server/Runtime/ServerTransfers.cs) ждёт нулевой остаток и возврат кванта. [Координатор](../../SpaceBattle.Lib/Server/Migration/RemoteMigrationCoordinator.cs) сохраняет неопределённость и сверяет прежний ID. [Получатель](../../SpaceBattle.Server/Migration/ServerMigrationService.cs) запоминает решение в памяти. После обрыва подтверждения приёма игровой команды возможен 502, после приёма без результата — unknown. Пересылка ограничена одним переходом. Долговечный журнал, exactly-once и общий FIFO между адресами не обещаны. |
 | ЯД-01/02/04 | [Move](../../SpaceBattle.Lib/Commands/MoveCommand.cs) работает через интерфейс. [Вектор](../../SpaceBattle.Lib/Geometry/Vector.cs) копирует массив и проверяет размерность. [Макрокоманда](../../SpaceBattle.Lib/Commands/MacroCommand.cs) идёт до исключения. Проверены [движение](../../SpaceBattle.Lib.Tests/Commands/MoveCommandTests.cs), [вектор](../../SpaceBattle.Lib.Tests/Geometry/VectorTests.cs) и [порядок](../../SpaceBattle.Lib.Tests/Commands/MacroCommandTests.cs). Автоматического отката всей композиции нет. |
-| ЯД-03/05, К3/К4 | Угол и скорость описаны в D5. [Actions.Start](../../SpaceBattle.Lib/IoC/RegisterIoCDependencyActionsStart.cs) создаёт отправку, [Actions.Stop](../../SpaceBattle.Lib/IoC/RegisterIoCDependencyActionsStop.cs) ожидает уже имеющийся ICommandInjectable. [StopCommand](../../SpaceBattle.Lib/Commands/StopCommand.cs) подменяет действие. Не найден единый путь выдачи дескриптора, продолжения и повторной остановки по нему. Проверить две активные операции, остановку одной без сканирования очереди и сохранение второй. |
+| ЯД-03/05, К3/К4 | Угол и скорость описаны в D5. [Цикл действия](../../SpaceBattle.Lib/Commands/ContinuousAction.cs) по ADR-031 выдаёт дескриптор, после успешного шага отправляет продолжение. Остановка подменяет шаг и продолжение без обхода очереди. [Тесты](../../SpaceBattle.Lib.Tests/IoC/ContinuousActionTests.cs) подтверждают работу второго действия, отдельной команды и воркера после stop, изоляцию ID и освобождение имени после отказа. Область проверки — ядро с зарегистрированным приёмником игры. |
 | ЯД-06, К7 | [Регистрация](../../SpaceBattle.Lib/CodeGeneration/AdapterRegistrationBuilder.cs) собирает исходники из TXT, [шаблон](../../SpaceBattle.Lib/CodeGeneration/Templates/AdapterRegistrationTemplate.txt) сохраняет фабрику на одну регистрацию. [Тесты](../../SpaceBattle.Lib.Tests/CodeGeneration/RegisterAdapterCommandTests.cs) исполняют getter/setter и наследуемую стратегию. Повторный Build снова компилирует и [загружает сборку](../../SpaceBattle.Lib/CodeGeneration/AdapterCompiler.cs). Проверить границу переиспользования при повторных переносах, разных шаблонах и scopes, отрицательные случаи индексатора и метода. Рост памяти не измерялся. |
 | ЯД-08, К5 | [MoveShipCommand](../../SpaceBattle.Lib/Commands/MoveShipCommand.cs) применяет движение после commit. Риск по коду для произвольного IDictionary — [Commit, строки 60–80](../../SpaceBattle.Lib/Transactions/TransactionManager.cs) пишет значения по одному, Rollback очищает буфер. При исключении второго setter первая запись может остаться. Проверить словарём с отказом второй записи, сравнить словарь, Ship и события. Такой сбой штатного словаря не наблюдался. |
 | ЯД-09, К6 | [Тесты коллизий](../../SpaceBattle.Lib.Tests/Collisions) проверяют кандидатов и аналитическое сближение. Дискретной таблицы форм, углов и смещений с O(1)-поиском нет. Нужна реализация по спецификации либо согласованное изменение требования. Это отдельная задача от D4. |
@@ -112,6 +112,7 @@ $cases = @(
     'GameScopeFactoryTests'
     'Executor_RestoresActualIocScope'
     'HttpMove_ExecutesOnWorkerInTheCorrectGameScope'
+    'ContinuousActionTests'
     'SessionAdmission_'
     'WebSocketResults_CorrelateMoves'
     'RoleIsCheckedPerRequest'
@@ -134,4 +135,4 @@ dotnet test SpaceBattle.sln -c Release --no-build --filter $filter --logger "trx
 
 Все проверки К1 входят в штатную сборку. Для отдельного запуска достаточно первых трёх строк списка `$cases`.
 
-**Порядок дальнейшей работы.** Проверка К4–К7 и подтверждение К2 на PR. После уточнения условий сдачи повторить полный набор на итоговой ветке. До этого подтверждена репетиция перечисленных сценариев, итоговая приёмка остаётся открытой.
+**Порядок дальнейшей работы.** Проверка К5–К7 и подтверждение К2 на PR. После уточнения условий сдачи повторить полный набор на итоговой ветке. До этого подтверждена репетиция перечисленных сценариев, итоговая приёмка остаётся открытой.

@@ -22,5 +22,6 @@ public class CommandInjectableCommandTests
         var injectableCommand = new CommandInjectableCommand();
 
         Assert.Throws<InvalidOperationException>(() => injectableCommand.Execute());
+        Assert.Throws<ArgumentNullException>(() => injectableCommand.Inject(null!));
     }
 }

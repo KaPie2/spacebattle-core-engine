@@ -44,6 +44,7 @@ public class RegisterIoCDependencyActionsStartTests : IDisposable
 
         Assert.NotNull(command);
         Assert.IsType<SendCommand>(command);
+        Assert.IsAssignableFrom<ICommandInjectable>(order["descriptor"]);
     }
 
     public void Dispose() => _scope.Dispose();

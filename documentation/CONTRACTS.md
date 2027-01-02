@@ -39,8 +39,9 @@
 | Macro.Move / Macro.Rotate | аргументы целевых команд → ICommand | RegisterIoCDependencyMacroMoveRotate → CreateMacroCommandStrategy |
 | Specs.Move / Specs.Rotate | без аргументов → string[] ключей команд | Конфигурация игры; CreateMacroCommandStrategy |
 | Commands.CommandInjectable | без аргументов → CommandInjectableCommand | RegisterDependencyCommandInjectableCommand |
-| Actions.Start | словарь: operation:string, obj:object → ICommand отправки | RegisterIoCDependencyActionsStart; разрешает Commands.{operation} и Game.CommandReceiver |
-| Actions.Stop | словарь: obj:ICommandInjectable → StopCommand | RegisterIoCDependencyActionsStop |
+| Actions.Start | Изменяемый словарь с operation:string, obj:object и необязательным actionId:string → ICommand первой отправки. В словарь записывается descriptor:ICommandInjectable | RegisterIoCDependencyActionsStart, Commands.{operation}, Game.CommandReceiver, Commands.Send |
+| Actions.Stop | Словарь с descriptor:ICommandInjectable, прежним obj:ICommandInjectable или actionId:string в порядке приоритета → ICommand | RegisterIoCDependencyActionsStop |
+| Actions.StopById | Непустой строковый ID → StopCommand для текущего запуска или EmptyCommand при отсутствии активного ID | Внутренний ключ RegisterIoCDependencyActionsStart в scope игры |
 | Game.CommandReceiver | без аргументов → ICommandReceiver | Сборка игры; Actions.Start |
 | Commands.Send | ICommand, ICommandReceiver → SendCommand | RegisterIoCDependencySendCommand; Actions.Start/retry |
 | Commands.Repeated | ICommand → RepeatedCommand | RegisterIoCDependencyExceptionHandler; RepeatOnceCommand |
@@ -60,6 +61,10 @@
 | Commands.CollisionHandler | два IMovingObject → ICommand | Требуется регистрация игры; общей реализации пока нет |
 
 Для текущего `Actions.Start` значение operation для Move — `MoveCommand`, а не `Move`: оно дописывается к `Commands.`. `Commands.Move` встречается в тестах автоинъекции как явно выбранное имя, это не автоматический alias. Имена из учебных примеров с двоеточиями/FullName нельзя механически переносить.
+
+По ADR-031 обе регистрации Actions выполняются один раз на игру. Подготовка Start выдаёт дескриптор без отправки. Выполнение Start ставит первый шаг в очередь. Повтор той же выполненной команды запуска не создаёт второй цикл. Для нового запуска нужен новый Start. Непустой actionId уникален среди активных действий игры с учётом регистра. При занятом имени запуск отклоняется. После ошибки операции или отправки ошибка передаётся вызывающему коду, автоматическое продолжение прекращается.
+
+Для остановки до первой отправки используют дескриптор. Stop по имени выбирает активное действие при разрешении зависимости. Повторная остановка через тот же дескриптор безопасна. После повторного использования имени новый запрос Stop по имени адресуется уже новому действию. Сетевой поток не вызывает ScheduledGame.Receive напрямую.
 
 Граница `params`: если нужен один аргумент-массив для Commands.Macro, не разверни его случайно в несколько аргументов. Повторный RegisterAdapterCommand<T>.Execute заново строит/компилирует регистрацию; обычный Resolve переиспользует замкнутую фабрику. Общего кэша компиляции по типу между scopes сейчас нет.
 
