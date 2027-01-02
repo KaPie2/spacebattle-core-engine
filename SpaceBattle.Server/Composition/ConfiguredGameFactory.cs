@@ -45,10 +45,15 @@ public sealed class ConfiguredGameFactory
         public void Refresh(Ship ship) { }
     }
 
+    private static readonly CollisionMaskTable HullMasks = new(
+        [new ShapeMask(Ship.HullShape, [(0, 0), (1, 0)])], angleSteps: 8, maxOffset: 2);
+
     private sealed class GridCollisionCheckPolicy(ISpatialGrid grid, ICollisionChecker checker) : ICollisionCheckPolicy
     {
-        private sealed class Step(NVector start, NVector velocity) : IMovingObject
+        private sealed class Step(Ship ship, NVector start, NVector velocity) : IMovingObject, IShapedObject
         {
+            public string Shape { get; } = ship.Shape;
+            public Angle CollisionAngle { get; } = ship.Angle;
             public NVector Position { get; set; } = start;
             public NVector Velocity { get; } = velocity;
         }
@@ -58,7 +63,7 @@ public sealed class ConfiguredGameFactory
         public void Check(Ship ship, NVector start)
         {
             var end = ship.Position;
-            var step = new Step(start, new NVector(end[0] - start[0], end[1] - start[1]));
+            var step = new Step(ship, start, new NVector(end[0] - start[0], end[1] - start[1]));
             Ioc.Resolve<ICommand>("Commands.CheckCollision", ship, grid, checker, step).Execute();
         }
     }
@@ -232,7 +237,7 @@ public sealed class ConfiguredGameFactory
             }.Execute();
 
             grid = Ioc.Resolve<ISpatialGrid>("Collision.Grid", 10);
-            checker = Ioc.Resolve<ICollisionChecker>("Collision.Checker", 1.5);
+            checker = Ioc.Resolve<ICollisionChecker>("Collision.DiscreteChecker", HullMasks);
             var collisionPolicy = new DelegatingCollisionPolicy(() => _gameConfigs[gameId].CollisionPolicy);
 
             Ioc.Resolve<App.ICommand>("IoC.Register", "Collision.Policy",

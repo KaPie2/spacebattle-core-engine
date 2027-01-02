@@ -56,6 +56,7 @@
 | {Interface.Name}.{Property}.Set | property bag, значение → **App.ICommand** | Регистрации свойств; setter адаптера |
 | {TargetInterface.Name}.{PropertyName}.{MethodName} | args → значение | AdapterAttribute + регистрация static strategy; custom getter |
 | Collision.Checker | необязательное расстояние → ICollisionChecker | RegisterIoCDependencyCollision |
+| Collision.DiscreteChecker | CollisionMaskTable → ICollisionChecker | RegisterIoCDependencyCollision. Объекты реализуют IShapedObject, при отсутствии курса используется нулевой угол по умолчанию |
 | Collision.Grid | необязательный cellSize → ISpatialGrid | RegisterIoCDependencyCollision |
 | Commands.CheckCollision | IMovingObject, ISpatialGrid, ICollisionChecker, необязательный IMovingObject с траекторией → ICommand | RegisterIoCDependencyCollision. Обработчик получает исходный объект и кандидата |
 | Commands.CollisionHandler | два IMovingObject → ICommand | Требуется регистрация игры; общей реализации пока нет |

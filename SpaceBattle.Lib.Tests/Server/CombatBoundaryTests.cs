@@ -33,7 +33,7 @@ public class CombatBoundaryTests : IDisposable
     [Theory]
     [InlineData(10, 5, 0, 0, 0, true)]     // Cross a stationary ship.
     [InlineData(10, 10, 0, 0, 0, true)]    // End of this step.
-    [InlineData(10, 11, 0, 0, 0, true)]    // Within the server's 1.5-unit radius.
+    [InlineData(10, 11, 0, 0, 0, true)]    // The bow reaches the other ship.
     [InlineData(10, 12, 0, 0, 0, false)]
     [InlineData(10, 15, 0, 0, 0, false)]   // Only the next step reaches it.
     [InlineData(10, 5, 2, 0, 0, false)]
@@ -57,6 +57,24 @@ public class CombatBoundaryTests : IDisposable
         Assert.Equal(speed, ships[0].GetProperty("position")[0].GetInt32());
         Assert.Equal(hit, _factory.ReadCollision("g") is not null);
         Assert.All(ships.EnumerateArray(), ship => Assert.Equal(hit ? 95 : 100, ship.GetProperty("health").GetInt32()));
+    }
+
+    [Theory]
+    [InlineData(0, 180, true)]
+    [InlineData(90, 180, false)]
+    [InlineData(0, 0, false)]
+    public void CollisionUsesBothHeadingsAcrossGridBoundary(int heading, int otherHeading, bool hit)
+    {
+        var first = Fighter("ship-1", 8);
+        first.Direction = [heading, 360];
+        first.Velocity = [1, 0];
+        var second = Fighter("ship-2", 11);
+        second.Direction = [otherHeading, 360];
+        var game = new GameOptions { Id = "g", Objects = [first, second] };
+        var session = _factory.Create(game, new(CheckCollisions: true), null);
+        var move = _factory.CreateCommandFactory().Create(new("g", "Move", JsonSerializer.SerializeToElement(new { objectId = "ship-1" }), 0));
+        _scopes.Execute(session.Scope, move);
+        Assert.Equal(hit, _factory.ReadCollision("g") is not null);
     }
 
     [Theory]

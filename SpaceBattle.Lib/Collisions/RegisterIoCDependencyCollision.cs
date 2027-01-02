@@ -8,6 +8,12 @@ public class RegisterIoCDependencyCollision : ICommand
     {
         Ioc.Resolve<App.ICommand>(
             "IoC.Register",
+            "Collision.DiscreteChecker",
+            (object[] args) => new BitmaskCollisionChecker((CollisionMaskTable)args[0])
+        ).Execute();
+
+        Ioc.Resolve<App.ICommand>(
+            "IoC.Register",
             "Collision.Checker",
             (object[] args) =>
             {

@@ -2,8 +2,10 @@ using System.Text.Json;
 
 namespace SpaceBattle.Lib;
 
-public class Ship : IMovingObject, IRotatingObject, IFuelable
+public class Ship : IMovingObject, IRotatingObject, IFuelable, IShapedObject
 {
+    public const string HullShape = "Ship";
+    public string Shape => HullShape;
     public const int DefaultHealth = 100;
     private readonly object _id;
     private readonly List<IDomainEvent> _domainEvents = new();

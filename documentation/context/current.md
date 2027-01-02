@@ -1,5 +1,9 @@
 # Текущая передача контекста
 
+## К6 · feature/gameplay-fixes · база `889b8f2`
+
+К5 отправлен в origin. По К6 адаптированы три файла из c9ee7d5 без слияния старой ветки. Сервер использует дискретную модель по ADR-032. [Проверки](../CURRENT_STATE.md) прошли. Далее К7 из [аудита](../p5/AUDIT.md). Начать с [регистрации адаптеров](../../SpaceBattle.Lib/CodeGeneration/AdapterRegistrationBuilder.cs) и тестов кэша в разных scopes.
+
 ## К5 · feature/gameplay-fixes · база `9312c6e`
 
 К4 отправлен в origin. По К5 воспроизведён и исправлен отказ второй записи при движении Ship. [Проверки](../CURRENT_STATE.md) прошли. При отказе обратной записи действует ограничение из [контракта](../CONTRACTS.md). Далее К6 по [аудиту](../p5/AUDIT.md). Сравнить ЯД-09 с реализацией в origin/feature/collision-bitmask-lookup.
