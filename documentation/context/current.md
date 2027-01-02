@@ -1,5 +1,14 @@
 # Текущая передача контекста
 
+## К7 · feature/gameplay-fixes · база `21919e5`
+
+Закрыт пункт К7 ([ROADMAP](../../ROADMAP.md)) без использования `if` в подсистеме [CodeGeneration](../../SpaceBattle.Lib/CodeGeneration):
+
+- В [AdapterCodeGenerator.cs](../../SpaceBattle.Lib/CodeGeneration/AdapterCodeGenerator.cs), [AdapterCompiler.cs](../../SpaceBattle.Lib/CodeGeneration/AdapterCompiler.cs), [AdapterRegistrationBuilder.cs](../../SpaceBattle.Lib/CodeGeneration/AdapterRegistrationBuilder.cs) и [AutoInjectedCommandFactory.cs](../../SpaceBattle.Lib/CodeGeneration/AutoInjectedCommandFactory.cs) все условные переходы заменены декларативными правилами-предикатами, словарями обработчиков, LINQ-цепочками и провайдерами шаблонов (в каталоге `SpaceBattle.Lib/CodeGeneration` `0` операторов `if`).
+- Добавлен ограниченный кэш [AdapterRegistrationCache.cs](../../SpaceBattle.Lib/CodeGeneration/AdapterRegistrationCache.cs) (`DefaultMaxEntries = 256`) по ключу `(InterfaceType, AdapterSource, RegistrationSource)`: повторные регистрации при создании игр и переносах в разных scopes переиспользуют одну скомпилированную сборку без роста памяти, смена `Adapters.Template` компилирует отдельный вариант, а зависимости свойств по-прежнему разрешаются в активном IoC scope.
+- Ранняя проверка сигнатур в `AdapterCodeGenerator` отклоняет методы, индексаторы, события, `init`-свойства и открытые generic-интерфейсы (`NotSupportedException`) и корректно форматирует массивы и закрытые generic-свойства.
+- Расширены [RegisterAdapterCommandTests.cs](../../SpaceBattle.Lib.Tests/CodeGeneration/RegisterAdapterCommandTests.cs): полный прогон `Release` — **594/594** тестов прошли (`lines 5443/5630 (96.68%)`, `branches 2853/3067 (93.02%)`), `dotnet format --verify-no-changes` и `check_harness.py` прошли. Изменения в рабочей копии не закоммичены.
+
 ## К6 · feature/gameplay-fixes · база `889b8f2`
 
 К5 отправлен в origin. По К6 адаптированы три файла из c9ee7d5 без слияния старой ветки. Сервер использует дискретную модель по ADR-032. [Проверки](../CURRENT_STATE.md) прошли. Далее К7 из [аудита](../p5/AUDIT.md). Начать с [регистрации адаптеров](../../SpaceBattle.Lib/CodeGeneration/AdapterRegistrationBuilder.cs) и тестов кэша в разных scopes.

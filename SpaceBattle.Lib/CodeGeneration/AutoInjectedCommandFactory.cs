@@ -19,10 +19,9 @@ internal static class AutoInjectedCommandFactory
 
         return args =>
         {
-            if (args == null || args.Length == 0)
-                throw new ArgumentException("Отсутствуют входные аргументы для создания команды.", nameof(args));
-
-            var state = (IDictionary<string, object>)args[0];
+            var state = args is { Length: > 0 }
+                ? (IDictionary<string, object>)args[0]
+                : throw new ArgumentException("Отсутствуют входные аргументы для создания команды.", nameof(args));
             var resolvedArgs = new object[dependencyKeys.Length];
             for (int i = 0; i < dependencyKeys.Length; i++)
             {

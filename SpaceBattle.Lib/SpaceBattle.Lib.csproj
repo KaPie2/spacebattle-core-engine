@@ -6,6 +6,10 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="SpaceBattle.Lib.Tests" />
+  </ItemGroup>
+
    <ItemGroup>
     <Reference Include="core">
       <HintPath>..\Common\core.dll</HintPath>
