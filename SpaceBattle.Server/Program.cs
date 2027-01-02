@@ -58,6 +58,7 @@ if (demoCertificate is not null)
         await next();
     });
 }
+app.MapMonitorAccess();
 var play = migration is null ? null : MigrationEndpoints.Map(app, settings!, migration);
 app.MapModes(runtime, modes, migration, play);
 app.MapState(runtime, options, games, modes, migration, play);

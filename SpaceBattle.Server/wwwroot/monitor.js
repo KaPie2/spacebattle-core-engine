@@ -55,6 +55,40 @@ let peers = {};
 let transferring = false;
 let requestedGame = new URLSearchParams(location.search).get("game");
 let exportsInProgress = {};
+let role = "observer";
+let accessCode = "";
+
+function setAccess(nextRole, code) {
+    role = nextRole;
+    accessCode = code;
+    if (code) sessionStorage.setItem("gameCode", code);
+    else sessionStorage.removeItem("gameCode");
+    $("#role-name").textContent = { observer: "Наблюдатель", player: "Игрок", admin: "Админ" }[role];
+    $("#role-logout").hidden = role === "observer";
+    $("#role-open").textContent = role === "observer" ? "Войти по коду" : "Сменить роль";
+    programmedQueue.length = 0;
+    if (modeDialog.open) modeDialog.close();
+    render();
+}
+
+async function lookupRole(code) {
+    const response = await fetch("/monitor/role", { headers: { "X-Game-Code": code }, cache: "no-store" });
+    if (!response.ok) throw new Error();
+    const result = await response.json();
+    return ["admin", "player"].includes(result.role) ? result.role : "observer";
+}
+
+async function submitAction(path, request) {
+    const headers = new Headers(request.headers);
+    const code = accessCode;
+    headers.set("X-Game-Code", code);
+    const response = await fetch(path, { ...request, headers });
+    if (response.status === 403 && code && await lookupRole(code) === "observer" && code === accessCode) {
+        setAccess("observer", "");
+        upsertLog("access", "Код устарел. Введите новый код сервера.", "bad");
+    }
+    return response;
+}
 let wsConnected = false;
 let httpOk = false;
 let initialDialogShown = false;
@@ -721,7 +755,7 @@ async function validateDslOnServer(dslText, { applyCanonical = false } = {}) {
     const seq = ++dslValidationSeq;
     setDslValidationState(false, "Проверка DSL на сервере...", true);
     try {
-        const response = await fetch(`/games/${encodeURIComponent(state.gameId)}/rules/validate`, {
+        const response = await submitAction(`/games/${encodeURIComponent(state.gameId)}/rules/validate`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ dsl: dslText })
@@ -837,7 +871,11 @@ function render() {
     const ship = state?.ships.find(s => s.id === ships.value);
     const finished = Boolean(state?.outcome) || state?.mode?.name === "finished";
     const shipAlive = (ship?.health ?? 100) > 0;
-    const enabled = Boolean(!finished && shipAlive && !transferring && channel && ship && state.accepting && state.gameId === games.value);
+    const admin = role === "admin";
+    const canPlay = role === "player" || admin;
+    const enabled = Boolean(canPlay && !finished && shipAlive && !transferring && channel && ship && state.accepting && state.gameId === games.value);
+    commandActionsEl.parentElement.hidden = !canPlay;
+    modeButton.hidden = exitButton.hidden = playAgainBtn.hidden = !admin;
 
     buildDynamicCommandControls(state?.commands);
     buildRuleCommandCheckboxes(state?.allCommands ?? state?.commands);
@@ -856,21 +894,22 @@ function render() {
     const remote = state && state.serverId !== connectedServer;
     owner.hidden = !remote;
     owner.textContent = remote ? `Игра на ${state.serverId} · через ${connectedServer}` : "";
-    migration.hidden = !target.value || Boolean(remote);
+    migration.hidden = !admin || !target.value || Boolean(remote);
     if (!transferring) transfer.textContent = resolving ? "Сверить перенос" : "Перенести игру";
     if (state?.exportTarget) target.value = state.exportTarget;
     const canTransfer = !finished && !state?.mode?.programRunning && channel && ship && state.accepting && state.gameId === games.value;
-    transfer.disabled = transferring || (!resolving && (!canTransfer || !target.value || pending.size > 0));
+    transfer.disabled = !admin || transferring || (!resolving && (!canTransfer || !target.value || pending.size > 0));
     games.disabled = transferring;
     target.disabled = transferring || resolving;
-    modeButton.disabled = !state || transferring || resolving;
+    modeButton.disabled = !admin || !state || transferring || resolving;
     exitButton.disabled = modeButton.disabled || finished;
 
-    renderProgramQueue(enabled);
+    if (canPlay) renderProgramQueue(enabled);
+    else programPanel.hidden = true;
     renderField(state);
     renderHud(state, ship);
 
-    if (!initialDialogShown && state?.rules) {
+    if (admin && !initialDialogShown && state?.rules && !$("#role-dialog").open) {
         initialDialogShown = true;
         openSetupDialog();
     }
@@ -955,7 +994,7 @@ async function get(path) {
 async function refresh() {
     try {
         const [load, list, waiting] = await Promise.all([
-            get("/workers"), get("/games?includeProxies=true"), target.value ? get("/monitor/pending").catch(() => ({})) : {}
+            get("/workers"), get("/games?includeProxies=true"), role === "admin" && target.value ? get("/monitor/pending").catch(() => ({})) : {}
         ]);
         connectedServer = load.serverId;
         exportsInProgress = waiting;
@@ -1004,7 +1043,7 @@ async function sendCommand(command, argsOverride = null) {
     pending.set(commandId, command);
     render();
     try {
-        const response = await fetch("/commands", {
+        const response = await submitAction("/commands", {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ gameId, generation, commandId, resultChannelId: channel,
                 command, arguments: args })
@@ -1029,7 +1068,7 @@ async function runProgram() {
     const { gameId, generation } = state;
     const steps = programmedQueue.map(step => ({ command: step.command, arguments: step.arguments }));
     try {
-        const response = await fetch(`/games/${encodeURIComponent(gameId)}/program`, {
+        const response = await submitAction(`/games/${encodeURIComponent(gameId)}/program`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ generation, steps, resultChannelId: channel })
@@ -1055,7 +1094,7 @@ async function runProgram() {
 async function startGame(mode, opponent, rules, rulesDsl = null) {
     if (!state) return false;
     try {
-        const response = await fetch(`/games/${encodeURIComponent(state.gameId)}/start`, {
+        const response = await submitAction(`/games/${encodeURIComponent(state.gameId)}/start`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ mode, opponent, rules, rulesDsl })
@@ -1092,7 +1131,7 @@ async function startGame(mode, opponent, rules, rulesDsl = null) {
 async function exitGame() {
     if (!state) return;
     try {
-        const response = await fetch(`/games/${encodeURIComponent(state.gameId)}/exit`, { method: "POST" });
+        const response = await submitAction(`/games/${encodeURIComponent(state.gameId)}/exit`, { method: "POST" });
         if (!response.ok) return;
         state.outcome = await response.json();
         state.mode = { name: "finished", opponent: "manual", programRunning: false };
@@ -1197,7 +1236,6 @@ async function loadPeers() {
     if (!response.ok) throw new Error();
     peers = await response.json();
     options(target, Object.keys(peers));
-    migration.hidden = !target.value;
     render();
 }
 
@@ -1211,7 +1249,7 @@ transfer.onclick = async () => {
     render();
     try {
         const path = operationId ? "/monitor/resolve/" + encodeURIComponent(operationId) : "/monitor/transfer";
-        const response = await fetch(path, {
+        const response = await submitAction(path, {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ gameId, targetServerId })
         });
@@ -1240,7 +1278,7 @@ transfer.onclick = async () => {
 };
 
 document.addEventListener("keydown", event => {
-    if (modeDialog.open) return;
+    if (modeDialog.open || $("#role-dialog").open || role === "observer") return;
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     const tag = event.target?.tagName;
     if (tag === "SELECT" || tag === "INPUT" || tag === "TEXTAREA" || tag === "BUTTON" || event.target?.closest?.(".ship-hit")) {
@@ -1258,6 +1296,40 @@ document.addEventListener("keydown", event => {
     }
 });
 
+const roleDialog = $("#role-dialog");
+$("#role-open").onclick = () => {
+    $("#access-error").hidden = true;
+    roleDialog.showModal();
+    $("#access-code").focus();
+};
+$("#access-cancel").onclick = () => roleDialog.close();
+roleDialog.onclose = () => $("#access-form").reset();
+$("#role-logout").onclick = () => setAccess("observer", "");
+$("#access-form").onsubmit = async event => {
+    event.preventDefault();
+    const error = $("#access-error");
+    try {
+        const code = $("#access-code").value.trim();
+        const nextRole = await lookupRole(code);
+        if (!roleDialog.open) return;
+        if (nextRole !== "observer") {
+            roleDialog.close();
+            setAccess(nextRole, code);
+            return;
+        }
+        error.textContent = "Проверьте код для этого сервера";
+    } catch {
+        error.textContent = "Не удалось проверить код. Проверьте соединение.";
+    }
+    error.hidden = false;
+};
+const savedCode = sessionStorage.getItem("gameCode");
+if (savedCode) {
+    lookupRole(savedCode).then(savedRole => {
+        if (sessionStorage.getItem("gameCode") !== savedCode) return;
+        setAccess(savedRole, savedRole === "observer" ? "" : savedCode);
+    }).catch(() => upsertLog("role", "Не удалось восстановить роль", "bad"));
+}
 loadPeers().catch(() => upsertLog("peers", "Не удалось загрузить список серверов", "bad"));
 connect();
 refresh();

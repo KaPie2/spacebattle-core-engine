@@ -154,3 +154,23 @@ feature/game-executor-pool пересоздана от origin/main fa5dccbc72793
 - `dotnet build SpaceBattle.sln -c Release --no-restore -m:1 -p:UseSharedCompilation=false` — код 0, два предупреждения CS9057 о версиях анализаторов и компилятора.
 - `dotnet test SpaceBattle.sln -c Release --no-restore -m:1 --collect "XPlat Code Coverage" --results-directory artifacts/pr62-final` — код 0, 345/345, пропущено 0. Cobertura показывает 3069/3159 строк (97,15%) и 1339/1462 ветвей (91,58%).
 - Не проверено восстановление межсерверных решений после аварийного перезапуска. В текущем протоколе они существуют только в памяти.
+
+## 02.01.2027 — проверка feature/access-roles на af8a664
+
+Windows, SDK 8.0.400. Оба запуска завершились с кодом 0, по 368 тестов прошли, пропущено 0. При сборке были предупреждения CS9057.
+
+- `dotnet test SpaceBattle.sln --collect "XPlat Code Coverage" --results-directory artifacts/roles-ci` — Debug, строки 5534/6142 (90,10%), ветвления 2054/2719 (75,54%).
+- `dotnet test SpaceBattle.sln -c Release --collect "XPlat Code Coverage" --results-directory artifacts/roles-release` — строки 4540/5041 (90,06%), ветвления 2083/2707 (76,95%).
+
+По счётчикам Cobertura [НФ-02](PROJECT_SPEC.md) не выполнено по ветвлениям. При неизменном знаменателе в Release нужно покрыть ещё 354 исхода. [Workflow](../.github/workflows/ci.yml) отбрасывает дробную часть покрытия строк перед сравнением в комментарии PR. Сам GitHub Actions не запускали.
+
+## 02.01.2027 — после аудита сценариев на feature/access-roles
+
+Рабочая копия поверх `af8a664`, Windows, SDK 8.0.400. Добавлено 143 тестовых случая. [Карта тестов](PROJECT_MAP.md) включает правила, режимы, бой, снимки, настройки, доступ и проксирование. Состав измеряемых сборок и порог не менялись.
+
+- Целевые прогоны Release по фильтрам `FullyQualifiedName~BoundaryTests`, `FullyQualifiedName~ServerConfigurationTests` и `FullyQualifiedName~HttpServerTests` прошли с кодом 0.
+- `dotnet build SpaceBattle.sln --configuration Release` завершился с кодом 0. При компиляции есть предупреждения CS9057.
+- `dotnet test SpaceBattle.sln --configuration Release --collect "XPlat Code Coverage" --results-directory artifacts/roles-final-release` — код 0, 511 прошли, 0 упали, 0 пропущены. Строки 4862/5042 (96,43%), ветвления 2507/2707 (92,61%).
+- Та же команда с `--configuration Debug` и `--results-directory artifacts/roles-final-debug` — код 0, 511 прошли, 0 упали, 0 пропущены. Строки 5930/6143 (96,53%), ветвления 2499/2719 (91,91%).
+- В обоих отчётах для каждой метрики проверено `covered * 10 > valid * 9`. В Release остались 200 непокрытых исходов, в том числе в запуске сервера, транспорте и координации переноса. Покрытие процессов, запущенных отдельно от тестового хоста, из этих счётчиков не следует.
+- `dotnet format SpaceBattle.sln --verify-no-changes` не прошёл. Повтор с `--no-restore` вернул 2, замечания WHITESPACE только в неизменённых ShipServerIntegrationTests.cs, WorkerBalancingTests.cs и WorkerTransferTests.cs. С `--include` для изменённых C#-файлов код 0.

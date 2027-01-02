@@ -57,10 +57,10 @@ dotnet test SpaceBattle.sln --configuration Release --collect "XPlat Code Covera
    ```
 
 3. После сообщения `Now listening on` откройте напечатанную ссылку на **обоих** ноутбуках. Адрес в ссылке у обоих один и тот же. `127.0.0.1` на втором ноутбуке указывает на него самого.
-4. Хост выбирает «В реальном времени» → «Второй игрок» → «Начать игру». Второй игрок закрывает окно выбора режима кнопкой «Закрыть». В игре `game-1` хост выбирает `ship-1`, второй игрок — `ship-2`. Нажмите по очереди «Лететь» и проверьте, что движение обоих кораблей видно на обоих экранах.
+4. Хост входит по Admin code и выбирает «В реальном времени» → «Второй игрок» → «Начать игру». Второй игрок входит по Player code с того же сервера. В игре `game-1` хост выбирает `ship-1`, второй игрок — `ship-2`. Нажмите по очереди «Лететь» и проверьте, что движение обоих кораблей видно на обоих экранах.
 5. Для остановки нажмите Ctrl+C на хосте. Состояние по умолчанию хранится в памяти процесса.
 
-Если страница открывается только на хосте, на втором ноутбуке выполните `Test-NetConnection 192.168.1.23 -Port 5080`, подставив адрес хоста. Проверьте доступность TCP 5080 в частной сети и отсутствие изоляции клиентов Wi-Fi. У игры нет авторизации и закрепления кораблей за игроками. Не публикуйте порт в интернете.
+Если страница открывается только на хосте, на втором ноутбуке выполните `Test-NetConnection 192.168.1.23 -Port 5080`, подставив адрес хоста. Проверьте доступность TCP 5080 в частной сети и отсутствие изоляции клиентов Wi-Fi. Коды дают доступ ко всем играм сервера. При запуске через HTTP коды передаются без шифрования. Используйте только доверенную сеть. Не публикуйте порт в интернете.
 
 ## Запуск HTTP-сервера
 
@@ -84,10 +84,24 @@ dotnet run --project SpaceBattle.Server --configuration Release
 }
 ```
 
-Из второго терминала, также из корня репозитория:
+## Роли в мониторе
+
+При открытии `/monitor.html` наблюдатель видит поле и состояние кораблей. Нажмите «Войти по коду» и вставьте код из терминала текущего сервера.
+
+| Роль | Действия |
+|---|---|
+| Наблюдатель | Просмотр игр, кораблей и их параметров |
+| Игрок (Player code) | Просмотр, управление любым кораблём выбранной игры, составление и запуск программы ходов |
+| Админ (Admin code) | Все действия игрока, выбор правил и соперника, запуск, завершение и перенос игры, сверка переноса |
+
+«Стать наблюдателем» очищает доступ в текущей вкладке. Код хранится в sessionStorage до выхода или закрытия вкладки. Для сравнения ролей откройте ссылку в отдельных вкладках. Каждый сервер генерирует свои коды при запуске. Для постоянных кодов задайте разные коды из 16–256 печатных ASCII-символов без пробелов через `Access__PlayerCode` и `Access__AdminCode`. Для передачи игры на другой ноутбук войдите как админ на источнике. На принимающем ноутбуке используйте код его сервера.
+
+## Отправка команды
+
+Внешний клиент передаёт код игрока или админа в заголовке `X-Game-Code` при каждом игровом POST. В примерах и в `results-demo.ps1` используется переменная окружения `GAME_CODE`. В PowerShell задайте её командой `$env:GAME_CODE = Read-Host "Player code"`. Для просмотра роли выполните GET /monitor/role с тем же заголовком. Запрос с недостаточными правами получает HTTP 403 до постановки в очередь.
 
 ```shell
-curl -i -H "Content-Type: application/json" --data-binary "@SpaceBattle.Server/requests/move.json" http://127.0.0.1:5080/commands
+curl -i -H "X-Game-Code: $GAME_CODE" -H "Content-Type: application/json" --data-binary "@SpaceBattle.Server/requests/move.json" http://127.0.0.1:5080/commands
 ```
 
 В Windows PowerShell используйте `curl.exe`, чтобы не вызвать псевдоним PowerShell. Ожидаемый ответ — HTTP `202` и `{"accepted":true,"reason":null,"commandId":"move-1"}`. Он подтверждает принятие команды на обработку. После исполнения в терминале сервера появится `Executed Move` с `position=[3,0]`. Повторный запрос снова выполняет движение; `commandId` сейчас используется для сопоставления ответа и лога, без дедупликации. `generation` должна совпадать с поколением игры в конфигурации; автоматической смены поколений пока нет.
@@ -96,6 +110,7 @@ curl -i -H "Content-Type: application/json" --data-binary "@SpaceBattle.Server/r
 | --- | --- |
 | `202` | Команда принята в очередь. |
 | `400` | Неверный запрос, неподдерживаемая команда или аргументы; ошибочный JSON отклоняется HTTP-слоем. |
+| `403` | Отсутствует право на действие. Команда не поставлена в очередь. |
 | `404` | Игра не найдена. |
 | `409` | `generation` не совпадает с конфигурацией игры или указанный канал результата недоступен. |
 | `429` | Заполнена очередь воркера, буфер команд при переносе или канал результатов. |
@@ -177,11 +192,11 @@ $server = 'http://127.0.0.1:5080'
 $headers = @{ 'X-Worker-Key' = (Read-Host 'Временный ключ оператора') }
 Invoke-RestMethod "$server/internal/workers" -Headers $headers | ConvertTo-Json -Depth 5
 $move = Get-Content -Raw SpaceBattle.Server/requests/move.json | ConvertFrom-Json
-Invoke-RestMethod "$server/commands" -Method Post -ContentType application/json -Body ($move | ConvertTo-Json)
+Invoke-RestMethod "$server/commands" -Method Post -Headers @{ "X-Game-Code" = $env:GAME_CODE } -ContentType application/json -Body ($move | ConvertTo-Json)
 Invoke-RestMethod "$server/internal/games/game-1/transfer-worker" -Method Post -Headers $headers -ContentType application/json -Body '{"targetWorkerId":"worker-2"}'
 Invoke-RestMethod "$server/internal/workers" -Headers $headers | ConvertTo-Json -Depth 5
 $move.commandId = 'move-after-transfer'
-Invoke-RestMethod "$server/commands" -Method Post -ContentType application/json -Body ($move | ConvertTo-Json)
+Invoke-RestMethod "$server/commands" -Method Post -Headers @{ "X-Game-Code" = $env:GAME_CODE } -ContentType application/json -Body ($move | ConvertTo-Json)
 ```
 
 Ожидается ответ `Transferred`. Игра `game-1` исчезнет из списка `worker-1` и появится рядом с `game-2` у `worker-2`. В журнале сервера позиция первого корабля последовательно изменится на [3,0] и [6,0]. HTTP 202 подтверждает только приём движения. Для обратного переноса укажите `worker-1`. При ответе 429 игра остаётся у исходного владельца. Разрыв связи не отменяет начатый перенос, поэтому перед повтором проверьте список воркеров.
@@ -215,7 +230,7 @@ dotnet run --project SpaceBattle.Server --no-launch-profile -- --GameServer:Rest
 
 Обменяйтесь строками A|… и B|… через личный канал. Вставьте на каждом компьютере строку второго участника. Строка A содержит временный секрет. При перезапуске заново запустите обе стороны и повторите обмен. Срок сертификатов составляет 8 часов.
 
-Откройте [монитор A](http://127.0.0.1:5191/monitor.html) на первом ноутбуке и [монитор B](http://127.0.0.1:5192/monitor.html) на втором. Для проверки используйте свежую game-1 с ручным управлением.
+Откройте [монитор A](http://127.0.0.1:5191/monitor.html) на первом ноутбуке и [монитор B](http://127.0.0.1:5192/monitor.html) на втором. В каждой вкладке войдите по Admin code соответствующего сервера. Для проверки используйте свежую game-1 с ручным управлением.
 
 1. На A начните игру, нажмите «Лететь» и дождитесь [3,0]. Выберите B и перенесите игру.
 2. Оставьте вкладку A открытой. После появления «Игра на B · через A» нажмите «Лететь». Дождитесь «выполнено» и позиции [6,0].
@@ -242,7 +257,7 @@ dotnet test SpaceBattle.Lib.Tests -c Release --filter "FullyQualifiedName~Laptop
 
 Откройте [монитор A](http://127.0.0.1:5080/monitor.html) и [монитор B](http://127.0.0.1:5081/monitor.html). Повторите шаги выше. После переноса вкладка сохраняет адрес, журнал и WebSocket.
 
-LocalMonitor предназначен для локальной демонстрации на 127.0.0.1. Доступ к управлению переносом получают локальные пользователи компьютера. По умолчанию этот режим выключен.
+LocalMonitor предназначен для локальной демонстрации на 127.0.0.1. Для переноса нужен код администратора локального сервера. По умолчанию этот режим выключен.
 
 Запуск из корня без настройки портов и ключей
 
@@ -267,7 +282,7 @@ $base = 'http://127.0.0.1:5080'
 $result = Invoke-RestMethod "$base/internal/transfers/start" -Method Post -Headers $headers -ContentType application/json -Body '{"gameId":"game-1","targetServerId":"B"}'
 $result
 if ($result.status -eq 'Completed') {
-    Invoke-RestMethod "$base/commands" -Method Post -ContentType application/json -Body '{"gameId":"game-1","command":"Move","arguments":{"objectId":"ship-1"},"generation":0,"commandId":"late"}'
+    Invoke-RestMethod "$base/commands" -Method Post -Headers @{ "X-Game-Code" = $env:GAME_CODE } -ContentType application/json -Body '{"gameId":"game-1","command":"Move","arguments":{"objectId":"ship-1"},"generation":0,"commandId":"late"}'
 }
 ```
 

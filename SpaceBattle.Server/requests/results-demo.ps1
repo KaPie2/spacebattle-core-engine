@@ -6,6 +6,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if (!$env:GAME_CODE) { throw 'Set GAME_CODE to the player or admin code before running this demo.' }
 
 function Receive-ResultMessage {
     param($Socket, $CancellationToken)
@@ -45,7 +46,7 @@ try {
         resultChannelId = $ready.resultChannelId
     } | ConvertTo-Json -Depth 4
     $accepted = Invoke-RestMethod -Method Post -Uri "$ServerUrl/commands" `
-        -ContentType 'application/json' -Body $body -TimeoutSec 15
+        -Headers @{ 'X-Game-Code' = $env:GAME_CODE } -ContentType 'application/json' -Body $body -TimeoutSec 15
     Write-Output ('HTTP admission: ' + ($accepted | ConvertTo-Json -Compress))
     if (-not $accepted.accepted) { throw 'Command was not accepted.' }
     $result = Receive-ResultMessage $socket $deadline.Token
