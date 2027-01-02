@@ -69,6 +69,8 @@ public static class ServerSnapshotReader
                 policyBuilder.ConfigureGamePolicy(state.Rules, state.Commands);
             }
 
+            if (game.Session is not null && builder is IGameSessionSnapshotBuilder sessions)
+                sessions.ConfigureSession(game.Session);
             builder.EndGame();
         }
 
@@ -76,7 +78,7 @@ public static class ServerSnapshotReader
     }
 }
 
-public sealed class MacroSnapshotBuilder(params IServerSnapshotBuilder[] builders) : IServerGamePolicyBuilder
+public sealed class MacroSnapshotBuilder(params IServerSnapshotBuilder[] builders) : IGameSessionSnapshotBuilder
 {
     private readonly IServerSnapshotBuilder[] _builders = builders ?? throw new ArgumentNullException(nameof(builders));
 
@@ -111,6 +113,12 @@ public sealed class MacroSnapshotBuilder(params IServerSnapshotBuilder[] builder
         }
     }
 
+    public void ConfigureSession(GameSessionSnapshotDto session)
+    {
+        foreach (var builder in _builders.OfType<IGameSessionSnapshotBuilder>())
+            builder.ConfigureSession(session);
+    }
+
     public void EndGame()
     {
         foreach (var builder in _builders) builder.EndGame();
@@ -122,7 +130,7 @@ public sealed class MacroSnapshotBuilder(params IServerSnapshotBuilder[] builder
     }
 }
 
-public sealed class ServerSnapshotValidatorBuilder : IServerGamePolicyBuilder
+public sealed class ServerSnapshotValidatorBuilder : IGameSessionSnapshotBuilder
 {
     private readonly CommandRequestValidator _commandValidator = new();
     private readonly List<string> _errors = new();
@@ -180,6 +188,11 @@ public sealed class ServerSnapshotValidatorBuilder : IServerGamePolicyBuilder
     public void AddObject(GameObjectSnapshotDto item)
     {
         EnsureGameOpen();
+        ValidateObject(item, _objectIds);
+    }
+
+    private void ValidateObject(GameObjectSnapshotDto item, HashSet<string> ids)
+    {
         var objectId = item.Id;
         var position = item.Position;
         var velocity = item.Velocity;
@@ -194,7 +207,7 @@ public sealed class ServerSnapshotValidatorBuilder : IServerGamePolicyBuilder
             _errors.Add($"Object '{objectId}' has invalid health.");
         if (string.IsNullOrWhiteSpace(objectId))
             _errors.Add($"Object Id in game '{_currentGameId}' is required.");
-        else if (!_objectIds.Add(objectId))
+        else if (!ids.Add(objectId))
             _errors.Add($"Duplicate Object Id '{objectId}' in game '{_currentGameId}'.");
 
         if (position is null || velocity is null || position.Length == 0 || position.Length != velocity.Length)
@@ -230,6 +243,45 @@ public sealed class ServerSnapshotValidatorBuilder : IServerGamePolicyBuilder
         _currentCommands = commands;
         GameRulePolicyCatalog.Validate(rules, commands, _errors);
     }
+
+    public void ConfigureSession(GameSessionSnapshotDto session)
+    {
+        EnsureGameOpen();
+        var initial = new HashSet<string>(StringComparer.Ordinal);
+        if (session.InitialObjects is null || session.InitialObjects.Any(item => item is null))
+        {
+            _errors.Add("Missing initial game objects.");
+            return;
+        }
+        foreach (var item in session.InitialObjects) ValidateObject(item, initial);
+        if (!initial.SetEquals(_objectIds)) _errors.Add("Initial and current ship IDs differ.");
+
+        if (session.Mode is not { Name: "realtime" or "programmed" or "finished", Opponent: "manual" or "bot" })
+        {
+            _errors.Add("Invalid saved game mode.");
+            return;
+        }
+        if (session.Mode.Name != "finished")
+        {
+            if (session.Outcome is not null) _errors.Add("An active game cannot have an outcome.");
+            return;
+        }
+
+        if (_pendingCommands.Count != 0) _errors.Add("A finished game cannot have pending commands.");
+        var result = session.Outcome;
+        if (result is null || result.FinishedAt == default || string.IsNullOrWhiteSpace(result.Reason) ||
+            !ValidParticipants(result))
+            _errors.Add("Invalid finished game outcome.");
+    }
+
+    private bool ValidParticipants(GameOutcomeDto result) => result.Status switch
+    {
+        "exited" => result.WinnerId is null && result.LoserId is null,
+        "won" or "lost" => result.WinnerId != result.LoserId &&
+            result.WinnerId is not null && _objectIds.Contains(result.WinnerId) &&
+            result.LoserId is not null && _objectIds.Contains(result.LoserId),
+        _ => false
+    };
 
     public void EndGame()
     {
@@ -294,7 +346,7 @@ public sealed class ServerSnapshotValidatorBuilder : IServerGamePolicyBuilder
     }
 }
 
-public sealed class ServerSnapshotDocumentBuilder : IServerGamePolicyBuilder
+public sealed class ServerSnapshotDocumentBuilder : IGameSessionSnapshotBuilder
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -304,6 +356,7 @@ public sealed class ServerSnapshotDocumentBuilder : IServerGamePolicyBuilder
     private readonly Dictionary<string, string> _routes = new(StringComparer.Ordinal);
     private string? _currentGameId;
     private long _currentGameGeneration;
+    private GameSessionSnapshotDto? _session;
     private List<GameObjectSnapshotDto>? _currentObjects;
     private List<CommandRequestDto>? _currentPending;
     private GameRulesSnapshotDto? _currentRules;
@@ -329,6 +382,7 @@ public sealed class ServerSnapshotDocumentBuilder : IServerGamePolicyBuilder
 
         _currentGameId = gameId;
         _currentGameGeneration = generation;
+        _session = null;
         _currentObjects = new List<GameObjectSnapshotDto>();
         _currentPending = new List<CommandRequestDto>();
         _currentRules = null;
@@ -366,6 +420,12 @@ public sealed class ServerSnapshotDocumentBuilder : IServerGamePolicyBuilder
         _currentCommands = commands;
     }
 
+    public void ConfigureSession(GameSessionSnapshotDto session)
+    {
+        if (_currentGameId is null) throw new InvalidOperationException("No active game.");
+        _session = session;
+    }
+
     public void EndGame()
     {
         if (_currentGameId is null || _currentObjects is null || _currentPending is null)
@@ -373,7 +433,7 @@ public sealed class ServerSnapshotDocumentBuilder : IServerGamePolicyBuilder
 
         var state = new GameStateSnapshotDto(_currentObjects, _currentPending, _currentRules, _currentCommands);
         var stateJson = JsonSerializer.SerializeToElement(state, JsonOptions);
-        _games.Add(new GameSnapshotDto(_currentGameId, _currentGameGeneration, stateJson));
+        _games.Add(new GameSnapshotDto(_currentGameId, _currentGameGeneration, stateJson) { Session = _session });
         _currentGameId = null;
         _currentObjects = null;
         _currentPending = null;
@@ -400,7 +460,7 @@ public sealed class ServerSnapshotDocumentBuilder : IServerGamePolicyBuilder
     public string ToJson() => new JsonServerSnapshotSerializer().Serialize(Build());
 }
 
-public sealed class RestoredServerBuilder : IServerGamePolicyBuilder
+public sealed class RestoredServerBuilder : IGameSessionSnapshotBuilder
 {
     private readonly Action<string, object, IReadOnlyDictionary<string, IDictionary<string, object>>>? _configureGame;
     private readonly Action<string, object, IReadOnlyDictionary<string, IDictionary<string, object>>,
@@ -478,6 +538,12 @@ public sealed class RestoredServerBuilder : IServerGamePolicyBuilder
         }
     }
 
+    public void ConfigureSession(GameSessionSnapshotDto session)
+    {
+        _validator.ConfigureSession(session);
+        if (_current is not null) _current.Session = session;
+    }
+
     public void EndGame()
     {
         _validator.EndGame();
@@ -541,7 +607,7 @@ public sealed class RestoredServerBuilder : IServerGamePolicyBuilder
             }
 
             games.Add(entry.GameId, new RestoredGame(
-                entry.GameId, entry.Generation, entry.WorkerId, scope, objects, scheduled, entry.Rules, entry.Commands));
+                entry.GameId, entry.Generation, entry.WorkerId, scope, objects, scheduled, entry.Rules, entry.Commands, entry.Session));
             routes.Add(entry.GameId, entry.WorkerId);
         }
 
@@ -555,6 +621,7 @@ public sealed class RestoredServerBuilder : IServerGamePolicyBuilder
         public string WorkerId { get; } = workerId;
         public List<GameObjectSnapshotDto> Objects { get; } = new();
         public List<CommandRequestDto> PendingCommands { get; } = new();
+        public GameSessionSnapshotDto? Session { get; set; }
         public GameRulesSnapshotDto? Rules { get; set; }
         public IReadOnlyDictionary<string, CommandDefinitionDto>? Commands { get; set; }
     }

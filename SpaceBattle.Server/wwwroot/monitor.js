@@ -911,7 +911,7 @@ function render() {
 
     if (admin && !initialDialogShown && state?.rules && !$("#role-dialog").open) {
         initialDialogShown = true;
-        openSetupDialog();
+        if (!finished) openSetupDialog();
     }
 }
 

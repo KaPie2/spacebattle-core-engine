@@ -9,6 +9,7 @@ public sealed class ServerRecoveryBootstrap(GameServerOptions options, Configure
     IGameScopeFactory scopes, Func<ICommand, Exception, ICommand> handler)
 {
     private long _generation;
+    private readonly Dictionary<string, GameModeSnapshotDto> _restoredModes = new(StringComparer.Ordinal);
 
     public GameSession[] CreateSessions()
     {
@@ -52,6 +53,12 @@ public sealed class ServerRecoveryBootstrap(GameServerOptions options, Configure
         ServerSnapshotReader.Read(snapshot, restore);
         var state = restore.Build();
         _generation = state.Generation;
+        foreach (var game in state.Games.Values)
+        {
+            if (game.Session is null) continue;
+            games.RestoreSession(game.GameId, game.Session);
+            _restoredModes.Add(game.GameId, game.Session.Mode);
+        }
         return state.Games.Values.Select(game =>
             new GameSession(game.GameId, game.Scope, game.ScheduledGame, game.WorkerId, games.Publish)).ToArray();
     }
@@ -76,12 +83,19 @@ public sealed class ServerRecoveryBootstrap(GameServerOptions options, Configure
             }).ToList()
     };
 
-    public async Task SaveAfterStopAsync(GameServerRuntime runtime)
+    public void RestoreModes(GameModeRegistry modes, IHostApplicationLifetime lifetime)
+    {
+        foreach (var (id, mode) in _restoredModes)
+            modes.Restore(id, mode, lifetime);
+        _restoredModes.Clear();
+    }
+
+    public async Task SaveAfterStopAsync(GameServerRuntime runtime, GameModeRegistry? modes = null)
     {
         await runtime.StopAsync();
         if (string.IsNullOrWhiteSpace(options.SaveSnapshotPath)) return;
         var routes = runtime.StoppedRoutes();
-        var snapshot = games.CaptureStopped(options.Games, routes, _generation);
+        var snapshot = games.CaptureStopped(options.Games, routes, _generation, modes);
         var validator = new ServerSnapshotValidatorBuilder();
         ServerSnapshotReader.Read(snapshot, validator);
         if (!validator.IsValid) throw new InvalidOperationException(string.Join(" ", validator.Errors));

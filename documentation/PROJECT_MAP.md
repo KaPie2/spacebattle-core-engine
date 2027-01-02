@@ -149,3 +149,5 @@ flowchart LR
 - [ServerExportTests](../SpaceBattle.Lib.Tests/Server/ServerExportTests.cs) проверяют балансировку, supervisor и снимок. [RemoteTransferProcessTests](../SpaceBattle.Lib.Tests/Server/RemoteTransferProcessTests.cs) запускают процессы и моделируют потерю подтверждения.
 
 [Угол](../SpaceBattle.Lib/Geometry/Angle.cs), [скорость корабля](../SpaceBattle.Lib/GameObjects/Ship.cs) и [проекция на курс](../SpaceBattle.Lib/Commands/ShipRulePolicies.cs) проверяются в [AngleTests](../SpaceBattle.Lib.Tests/Geometry/AngleTests.cs) и [HeadingTests](../SpaceBattle.Lib.Tests/Server/HeadingTests.cs).
+
+[Сессия боя в снимке](../SpaceBattle.Lib/Server/Snapshots/ServerSnapshotContracts.cs) восстанавливается через [ServerRecoveryBootstrap](../SpaceBattle.Server/Composition/ServerRecoveryBootstrap.cs) и [GameModeRegistry](../SpaceBattle.Server/Modes/GameModeState.cs). Проверки — [SessionRecoveryTests](../SpaceBattle.Lib.Tests/Server/SessionRecoveryTests.cs).

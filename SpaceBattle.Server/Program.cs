@@ -44,7 +44,7 @@ await using var app = ServerApplication.Build(builder, runtime, submissions, res
     TimeSpan.FromMilliseconds(options.ResultSendTimeoutMilliseconds), () =>
     {
         modes.StopAll();
-        return recovery.SaveAfterStopAsync(runtime);
+        return recovery.SaveAfterStopAsync(runtime, modes);
     }, migration);
 if (demoCertificate is not null)
 {
@@ -58,6 +58,7 @@ if (demoCertificate is not null)
         await next();
     });
 }
+recovery.RestoreModes(modes, app.Lifetime);
 app.MapMonitorAccess();
 var play = migration is null ? null : MigrationEndpoints.Map(app, settings!, migration);
 app.MapModes(runtime, modes, migration, play);

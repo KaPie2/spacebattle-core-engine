@@ -257,8 +257,9 @@ public sealed partial class HttpServerTests
                 TimeSpan.FromMilliseconds(options.ResultSendTimeoutMilliseconds), () =>
                 {
                     modes.StopAll();
-                    return recovery.SaveAfterStopAsync(Runtime);
+                    return recovery.SaveAfterStopAsync(Runtime, modes);
                 }, Migration);
+            recovery.RestoreModes(modes, App.Lifetime);
             var play = migration is null ? null : MigrationEndpoints.Map(App, migration, Migration!);
             App.MapModes(Runtime, modes, Migration, play);
             App.MapState(Runtime, options, gameFactory, modes, Migration, play);

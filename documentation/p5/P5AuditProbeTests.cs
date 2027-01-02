@@ -1,38 +1,10 @@
-// Opt-in observations for D5вЂ“D6 and scope restoration. These assertions reproduce findings, not acceptance criteria.
-using System.Net;
-using System.Net.Http.Json;
+// The session recovery cases are covered by SessionRecoveryTests.
 using SpaceBattle.Server;
 
 namespace SpaceBattle.Lib.Tests.Server;
 
 public sealed partial class HttpServerTests
 {
-    [Fact]
-    public async Task P5Probe_ExitRestore()
-    {
-        var path = Path.Combine(Path.GetTempPath(), $"p5-{Guid.NewGuid():N}.json");
-        try
-        {
-            var options = Options();
-            options.SaveSnapshotPath = path;
-            await using (var first = await RunningServer.Start(options))
-            {
-                using var exit = await first.Client.PostAsync("/games/game-1/exit", null);
-                exit.EnsureSuccessStatusCode();
-                using var before = await first.Client.PostAsJsonAsync("/commands", Request());
-                Assert.Equal(HttpStatusCode.BadRequest, before.StatusCode);
-                await first.App.StopAsync().WaitAsync(Timeout);
-            }
-            var restored = Options();
-            restored.RestoreSnapshotPath = path;
-            await using var second = await RunningServer.Start(restored);
-            using var after = await second.Client.PostAsJsonAsync("/commands", Request());
-            Assert.Equal(HttpStatusCode.Accepted, after.StatusCode);
-            Assert.Contains("position=[1,2]", await second.NextLog());
-        }
-        finally { if (File.Exists(path)) File.Delete(path); }
-    }
-
     [Fact]
     public void P5Probe_ScopeFailure()
     {

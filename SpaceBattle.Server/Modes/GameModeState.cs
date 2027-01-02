@@ -400,6 +400,8 @@ public sealed class GameModeRegistry
         var slot = GetOrCreateSlot(gameId);
         lock (slot.Gate)
         {
+            if (_factory.ReadOutcome(gameId) is not null)
+                throw new InvalidOperationException("Игра завершена. Начните новую игру.");
             slot.State.Exit(slot.Context);
             _factory.ClearCollision(gameId);
             slot.State = nextState;
@@ -451,6 +453,7 @@ public sealed class GameModeRegistry
         var slot = GetOrCreateSlot(gameId);
         lock (slot.Gate)
         {
+            if (_factory.ReadOutcome(gameId) is { } outcome) return outcome;
             slot.State.Exit(slot.Context);
             slot.State = new FinishedGameModeState();
             slot.State.Enter(slot.Context);
@@ -461,7 +464,7 @@ public sealed class GameModeRegistry
 
     public void FinishGame(string gameId)
     {
-        if (!_slots.TryGetValue(gameId, out var slot)) return;
+        var slot = GetOrCreateSlot(gameId);
         lock (slot.Gate)
         {
             slot.State.Exit(slot.Context);
@@ -484,6 +487,22 @@ public sealed class GameModeRegistry
         if (!ModeFactories.TryGetValue(mode.Name ?? string.Empty, out var createState))
             throw new ArgumentException("Unknown mode. Expected 'realtime' or 'programmed'.");
         return createState(string.IsNullOrWhiteSpace(mode.Opponent) ? "manual" : mode.Opponent);
+    }
+
+    internal void Restore(string gameId, GameModeSnapshotDto mode, IHostApplicationLifetime lifetime)
+    {
+        var slot = GetOrCreateSlot(gameId);
+        IGameModeState restored = mode.Name == "finished" ? new FinishedGameModeState() : CreateMode(mode);
+        slot.State = restored;
+        // A restored bot must not submit moves before the runtime starts.
+        lifetime.ApplicationStarted.Register(() =>
+        {
+            lock (slot.Gate)
+            {
+                if (ReferenceEquals(slot.State, restored) && !lifetime.ApplicationStopping.IsCancellationRequested)
+                    restored.Enter(slot.Context);
+            }
+        });
     }
 
     internal GameModeSnapshotDto PauseForExport(string gameId)

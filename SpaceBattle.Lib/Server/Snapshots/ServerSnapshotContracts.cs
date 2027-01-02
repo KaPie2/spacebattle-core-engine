@@ -71,6 +71,23 @@ public sealed record GameObjectSnapshotDto(
     }
 }
 
+public sealed record GameOutcomeDto(
+    string Status,
+    string? WinnerId,
+    string? LoserId,
+    string Reason,
+    DateTimeOffset FinishedAt);
+
+public sealed record GameSessionSnapshotDto(
+    GameModeSnapshotDto Mode,
+    GameOutcomeDto? Outcome,
+    IReadOnlyList<GameObjectSnapshotDto> InitialObjects);
+
+public interface IGameSessionSnapshotBuilder : IServerGamePolicyBuilder
+{
+    void ConfigureSession(GameSessionSnapshotDto session);
+}
+
 public sealed record GameStateSnapshotDto(
     IReadOnlyList<GameObjectSnapshotDto> Objects,
     IReadOnlyList<CommandRequestDto>? PendingCommands = null,
@@ -85,7 +102,8 @@ public sealed record RestoredGame(
     IReadOnlyDictionary<string, IDictionary<string, object>> Objects,
     ScheduledGame ScheduledGame,
     GameRulesSnapshotDto? Rules = null,
-    IReadOnlyDictionary<string, CommandDefinitionDto>? Commands = null);
+    IReadOnlyDictionary<string, CommandDefinitionDto>? Commands = null,
+    GameSessionSnapshotDto? Session = null);
 
 public sealed record RestoredServerState(
     int FormatVersion,

@@ -18,13 +18,6 @@ public sealed record GameShotDto(
     int? RemainingHealth,
     DateTimeOffset FiredAt);
 
-public sealed record GameOutcomeDto(
-    string Status,
-    string? WinnerId,
-    string? LoserId,
-    string Reason,
-    DateTimeOffset FinishedAt);
-
 /// <summary>Creates configured game sessions with Ship aggregates, rule policies, collision checks, combat, and JSON command factories.</summary>
 public sealed class ConfiguredGameFactory
 {
@@ -598,8 +591,14 @@ public sealed class ConfiguredGameFactory
 
     public JsonElement ReadShips(string id) => _published[id];
 
+    internal void RestoreSession(string id, GameSessionSnapshotDto session)
+    {
+        _initialObjects[id] = session.InitialObjects.ToArray();
+        _outcomes[id] = session.Outcome;
+    }
+
     public ServerSnapshotDto CaptureStopped(IReadOnlyList<GameOptions> games,
-        IReadOnlyDictionary<string, string> routes, long generation)
+        IReadOnlyDictionary<string, string> routes, long generation, GameModeRegistry? modes = null)
     {
         var builder = new ServerSnapshotDocumentBuilder();
         builder.BeginServer(ServerSnapshotReader.SupportedFormatVersion, generation);
@@ -610,6 +609,12 @@ public sealed class ConfiguredGameFactory
             foreach (var (id, values) in _objects[game.Id])
                 builder.AddObject(CaptureShip(values));
             builder.ConfigureGamePolicy(config.SnapshotRules, config.SnapshotCommands);
+            var outcome = ReadOutcome(game.Id);
+            var mode = modes?.ReadMode(game.Id);
+            var savedMode = outcome is null
+                ? new GameModeSnapshotDto(mode?.Name ?? "realtime", mode?.Opponent ?? "manual")
+                : new GameModeSnapshotDto("finished", "manual");
+            builder.ConfigureSession(new(savedMode, outcome, _initialObjects[game.Id]));
             builder.EndGame();
         }
         builder.EndServer();
