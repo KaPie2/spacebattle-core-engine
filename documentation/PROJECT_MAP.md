@@ -6,7 +6,7 @@
 
 | Задача | Сначала открыть | Затем тесты | Требования / навык |
 | --- | --- | --- | --- |
-| П5, проверка полного объёма | [Аудит и репетиция](p5/AUDIT.md) | [Отдельная диагностика](p5/P5AuditProbeTests.cs) через [Probes.targets](p5/Probes.targets) | БТ-01…09, АР-01…12, ЯД-01…09, НФ-01…05 |
+| П5, проверка полного объёма | [Аудит и репетиция](p5/AUDIT.md) | [Регистрация в scope игры](../SpaceBattle.Lib.Tests/Server/GameScopeFactoryTests.cs), [исполнение](../SpaceBattle.Lib.Tests/Threading/GameExecutorTests.cs), [HTTP](../SpaceBattle.Lib.Tests/Server/HttpServerTests.cs) | БТ-01…09, АР-01…12, ЯД-01…09, НФ-01…05 |
 | Граница боя и программа | [Переход](../SpaceBattle.Lib/Server/Runtime/GameTransitions.cs), [резерв шагов](../SpaceBattle.Lib/Server/Submission/AdmittedProgram.cs), [режимы](../SpaceBattle.Server/Modes/GameModeState.cs) | [HTTP и прокси](../SpaceBattle.Lib.Tests/Server/SessionAdmissionTests.cs) | АР-03/05/06, ADR-027, server-contracts |
 | Движение/поворот | [Commands](../SpaceBattle.Lib/Commands), [GameObjects](../SpaceBattle.Lib/GameObjects), [Geometry](../SpaceBattle.Lib/Geometry) | [Commands](../SpaceBattle.Lib.Tests/Commands), [Geometry](../SpaceBattle.Lib.Tests/Geometry) | ЯД-01/02/03/04; SOLID, testing |
 | Регистрация новой команды/макро | [IoC](../SpaceBattle.Lib/IoC), [CreateMacroCommandStrategy](../SpaceBattle.Lib/Commands/CreateMacroCommandStrategy.cs) | [IoC](../SpaceBattle.Lib.Tests/IoC), [CreateMacroCommandStrategyTests](../SpaceBattle.Lib.Tests/Commands/CreateMacroCommandStrategyTests.cs) | АР-01/02, ЯД-04; ioc-scopes |

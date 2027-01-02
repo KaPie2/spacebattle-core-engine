@@ -19,7 +19,7 @@
 | Восстановление, БТ-07, АР-10 | [П2 с переносом](../../SpaceBattle.Lib.Tests/Server/TransferRecoveryTests.cs) — после перезапуска worker-2, [1,2], 90 топлива, 3/8. После Move и Rotate получены [2,4], 80 и 5/8. [Ожидающие команды](../../SpaceBattle.Lib.Tests/Server/ServerRecoveryHttpTests.cs) — сначала [21,32], затем новый HTTP даёт [22,34]. | Штатный drain и валидируемый снимок v1. Граница завершённой сессии описана в D6. |
 | Сбой, БТ-08, АР-08 | [П3](../../SpaceBattle.Lib.Tests/Threading/GameExecutorTests.cs) — ожидание второго активного исполнителя до замены. [Надзор](../../SpaceBattle.Lib.Tests/Server/ServerRecoveryHttpTests.cs) — неначатый остаток сохранён, аварийная команда не повторяется. После трёх замен следующий сбой останавливает сервер с ошибкой и сохраняет старый файл. | Сбой воркера в живом процессе. Зависший Execute не прерывается. Аварийный перезапуск владельца отдельным протоколом не покрыт. |
 
-## Повторная проверка D1–D3
+## Повторная проверка D1–D6
 
 На исходном edd659d четыре диагностических примера воспроизводили три дефекта. Их заменили штатные [регрессии HTTP и прокси](../../SpaceBattle.Lib.Tests/Server/SessionAdmissionTests.cs), [границы режима](../../SpaceBattle.Lib.Tests/Server/ModeBoundaryTests.cs) и [проверка подготовленной команды](../../SpaceBattle.Lib.Tests/Server/CombatBoundaryTests.cs). Выбранный порядок описан в ADR-027 и [контракте](../CONTRACTS.md).
 
@@ -43,10 +43,6 @@
 
 [Штатные тесты](../../SpaceBattle.Lib.Tests/Server/CombatBoundaryTests.cs) заменяют CrossedShip. При цели в [5,0] здоровье обоих падает со 100 до 95, при цели в [15,0] остаётся 100. Проверены граница шага, соседние расстояния, несколько ячеек в обоих направлениях, одинаковое и разное время пересечения, два движения в макрокоманде и отсутствие повторного урона при явной проверке сразу после Move. Отдельно остаётся дискретный предрасчёт ЯД-09.
 
-## Открытые результаты
-
-[Отдельная диагностика](P5AuditProbeTests.cs) проверяет восстановление scope при ошибке регистрации.
-
 ### D5 · исправлено · угол и скорость
 
 До исправления неверный знаменатель приводил к ошибке при сравнении, эквивалентные углы имели разные представления, а два поворота могли увеличить скорость с 5 до 6.
@@ -67,7 +63,7 @@
 | --- | --- |
 | БТ-04, АР-01/02 | [Правила и команды](../../SpaceBattle.Lib.Tests/Server/RulesAndCommandsTests.cs) проверяют подключение новой композиции через JSON без смены endpoint и scheduler. [Каталог](../../SpaceBattle.Lib/Server/GameRulesAndCommands.cs) ограничивает примитивы. Новый примитив требует расширения каталога и регистрации IoC. [ICommand](../../SpaceBattle.Lib/Commands/ICommand.cs) содержит только Execute. |
 | АР-03/04/05, П1 | [GameWorker](../../SpaceBattle.Lib/Threading/GameWorker.cs) ограничивает порцию inbox, [GameSlot](../../SpaceBattle.Lib/Threading/GameSlot.cs) удерживает входящие команды до возврата кванта. [GameProxy](../../SpaceBattle.Lib/Server/Runtime/WorkerTransfers.cs) ведёт очередь незаконченного, при Moving учитывает Late, при Install передаёт квоту вместе с владельцем. [Балансировка](../../SpaceBattle.Lib.Tests/Threading/WorkerBalancingTests.cs) проверяет устойчивую нагрузку и паузу. Отложенные шаги включены в квоту по ADR-027. |
-| АР-07, К1 | [GameScopeFactory](../../SpaceBattle.Lib/Server/Scopes/GameScopeFactory.cs) устанавливает scope и восстанавливает прежний в finally. Исполнение и ошибка проверены в GameExecutorTests и HttpServerTests. Дополнительная проба `ScopeFailure` подтвердила возврат исходного scope при исключении регистрации. Её стоит включить в основной набор. |
+| АР-07, К1 | Закрыт. [GameScopeFactoryTests](../../SpaceBattle.Lib.Tests/Server/GameScopeFactoryTests.cs) проверяют регистрацию одного ключа с разными значениями в вызывающем и игровом scope. После успеха и исключения восстановлены исходный scope и его значение. [GameExecutorTests](../../SpaceBattle.Lib.Tests/Threading/GameExecutorTests.cs) проверяют возврат после команды и ошибки обработчика. [HttpServerTests](../../SpaceBattle.Lib.Tests/Server/HttpServerTests.cs) проверяют изоляцию двух игр на одном и двух воркерах. |
 | АР-08, ЯД-07 | [Обработчик](../../SpaceBattle.Lib/IoC/ExceptionhandlerRouter.cs) ищет типы команды и ошибки, затем использует LogExceptionCommand. [Program](../../SpaceBattle.Server/Program.cs) регистрирует Logger.Log. [Тесты роутера](../../SpaceBattle.Lib.Tests/ExceptionHandlerRouterTests.cs) и [повтора](../../SpaceBattle.Lib.Tests/RepeatOnceCommandTests.cs) проверяют выбор реакции. Общая политика повторов в хосте не включена. [Остановка GameThread](../../SpaceBattle.Lib.Tests/Threading/ThreadStopCommandsTests.cs) проверяется отдельно от [остановки сервера](../../SpaceBattle.Server/Hosting/ServerApplication.cs). |
 | АР-09/10/11, П2–П4 | [Экспорт](../../SpaceBattle.Lib/Server/Runtime/ServerTransfers.cs) ждёт нулевой остаток и возврат кванта. [Координатор](../../SpaceBattle.Lib/Server/Migration/RemoteMigrationCoordinator.cs) сохраняет неопределённость и сверяет прежний ID. [Получатель](../../SpaceBattle.Server/Migration/ServerMigrationService.cs) запоминает решение в памяти. После обрыва подтверждения приёма игровой команды возможен 502, после приёма без результата — unknown. Пересылка ограничена одним переходом. Долговечный журнал, exactly-once и общий FIFO между адресами не обещаны. |
 | ЯД-01/02/04 | [Move](../../SpaceBattle.Lib/Commands/MoveCommand.cs) работает через интерфейс. [Вектор](../../SpaceBattle.Lib/Geometry/Vector.cs) копирует массив и проверяет размерность. [Макрокоманда](../../SpaceBattle.Lib/Commands/MacroCommand.cs) идёт до исключения. Проверены [движение](../../SpaceBattle.Lib.Tests/Commands/MoveCommandTests.cs), [вектор](../../SpaceBattle.Lib.Tests/Geometry/VectorTests.cs) и [порядок](../../SpaceBattle.Lib.Tests/Commands/MacroCommandTests.cs). Автоматического отката всей композиции нет. |
@@ -113,6 +109,9 @@ node --check SpaceBattle.Server/wwwroot/monitor.js
 
 ```powershell
 $cases = @(
+    'GameScopeFactoryTests'
+    'Executor_RestoresActualIocScope'
+    'HttpMove_ExecutesOnWorkerInTheCorrectGameScope'
     'SessionAdmission_'
     'WebSocketResults_CorrelateMoves'
     'RoleIsCheckedPerRequest'
@@ -133,12 +132,6 @@ $filter = ($cases | ForEach-Object { "FullyQualifiedName~$_" }) -join '|'
 dotnet test SpaceBattle.sln -c Release --no-build --filter $filter --logger "trx;LogFileName=demo.trx" --results-directory artifacts/p5-demo
 ```
 
-Для отдельной диагностики [Probes.targets](Probes.targets) подключает один файл к тестовому проекту только на этот вызов. Сборка после него возвращает штатный состав тестов. До неё не использовать `--no-build` для измерений. Зелёная диагностика означает воспроизведение наблюдений, включая дефекты. После исправления конкретные наблюдения должны измениться.
-
-```powershell
-$probes = (Resolve-Path documentation/p5/Probes.targets).Path
-dotnet test SpaceBattle.Lib.Tests/SpaceBattle.Lib.Tests.csproj -c Release --no-restore "-p:CustomAfterMicrosoftCommonTargets=$probes" --filter "FullyQualifiedName~P5Probe_" --logger "trx;LogFileName=probes.trx" --results-directory artifacts/p5-probes
-dotnet build SpaceBattle.sln --configuration Release
-```
+Все проверки К1 входят в штатную сборку. Для отдельного запуска достаточно первых трёх строк списка `$cases`.
 
 **Порядок дальнейшей работы.** Проверка К4–К7 и исправление К2. После уточнения условий сдачи повторить полный набор на итоговой ветке. До этого подтверждена репетиция перечисленных сценариев, итоговая приёмка остаётся открытой.
