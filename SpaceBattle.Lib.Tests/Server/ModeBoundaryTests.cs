@@ -130,37 +130,19 @@ public class ModeBoundaryTests : IDisposable
     }
 
     [Fact]
-    public void ActiveProgramBlocksSecondProgramAndExportUntilDeliveryRefused()
+    public void RefusedFirstStepReturnsNoIdsAndDoesNotBlockExport()
     {
-        using var entered = new ManualResetEventSlim();
-        using var release = new ManualResetEventSlim();
-        var timeout = TimeSpan.FromSeconds(10);
-        var sent = new List<string>();
-        var context = Create(request =>
-        {
-            sent.Add(request.CommandId!);
-            entered.Set();
-            release.Wait(timeout);
-        }, Game());
+        var sent = new List<CommandRequestDto>();
+        var context = Create(sent.Add, Game());
         var modes = new GameModeRegistry(context.Options, context.Factory, context.Submissions);
         modes.SetMode(Id, new("programmed"));
         var program = new GameProgramRequestDto(0, Enumerable.Repeat(Move, 50).ToArray());
-        var accepted = modes.StartProgram(Id, program);
-        try
-        {
-            Assert.True(entered.Wait(timeout));
-            Assert.True(accepted.Accepted);
-            Assert.Equal(50, accepted.CommandIds!.Distinct().Count());
-            Assert.False(modes.StartProgram(Id, program).Accepted);
-            Assert.Throws<InvalidOperationException>(() => modes.PauseForExport(Id));
-            Assert.True(modes.ReadMode(Id).ProgramRunning);
-        }
-        finally
-        {
-            release.Set();
-            Assert.True(SpinWait.SpinUntil(() => !modes.ReadMode(Id).ProgramRunning, timeout));
-        }
-        Assert.Equal(accepted.CommandIds![0], Assert.Single(sent));
+        var result = modes.StartProgram(Id, program);
+        Assert.False(result.Accepted);
+        Assert.Equal(SubmissionReasons.QueueFull, result.Reason);
+        Assert.Empty(result.CommandIds!);
+        Assert.Single(sent);
+        Assert.False(modes.ReadMode(Id).ProgramRunning);
         var snapshot = modes.PauseForExport(Id);
         modes.Resume(Id);
         Assert.Equal("programmed", snapshot.Name);

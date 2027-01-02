@@ -54,6 +54,8 @@ public sealed partial class GameServerRuntime
         _recoveryError ??= error;
         _phase = LifecyclePhase.Faulted;
         FailTransfers();
+        foreach (var change in _changes.Values) change.Abort();
+        _changes.Clear();
         foreach (var worker in _workers) worker.RequestStop();
         _recoveryFailure.TrySetResult(_recoveryError);
     }

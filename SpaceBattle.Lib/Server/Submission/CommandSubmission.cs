@@ -49,6 +49,41 @@ public sealed class CommandSubmissionService
         _results = results;
     }
 
+    public AdmittedProgram SubmitProgram(IReadOnlyList<CommandRequestDto> requests)
+    {
+        ArgumentNullException.ThrowIfNull(requests);
+        if (requests.Count == 0) throw new InvalidOperationException(SubmissionReasons.InvalidArguments);
+        var id = requests[0].GameId;
+        var steps = new List<AdmittedProgram.Step>(requests.Count);
+        try
+        {
+            foreach (var request in requests)
+            {
+                if (request.GameId != id) throw new InvalidOperationException(SubmissionReasons.InvalidArguments);
+                if (_validator.Validate(request) is { } error) throw new InvalidOperationException(error);
+                var command = _factory.Create(request);
+                ICommandResultReservation? reservation = null;
+                if (request.ResultChannelId is { } channel)
+                {
+                    if (_results is null) throw new InvalidOperationException(SubmissionReasons.ResultChannelUnavailable);
+                    reservation = _results.Reserve(channel);
+                    command = _results.Track(command, request, reservation);
+                }
+                steps.Add(new(request, command, reservation));
+            }
+            if (!_registry.TryGet(id, out var receiver))
+                throw new InvalidOperationException(SubmissionReasons.UnknownGame);
+            if (receiver is not IProgramReceiver programs)
+                throw new InvalidOperationException(SubmissionReasons.ServerStopped);
+            return new AdmittedProgram(steps, programs.Begin(steps[0].Command, steps.Count));
+        }
+        catch
+        {
+            foreach (var step in steps) step.Result?.Dispose();
+            throw;
+        }
+    }
+
     public CommandAcceptedResponseDto Submit(CommandRequestDto request)
     {
         var error = _validator.Validate(request);

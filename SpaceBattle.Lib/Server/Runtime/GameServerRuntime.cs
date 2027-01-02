@@ -118,6 +118,7 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
             if (!_receivers.TryGetValue(gameId, out var current) || current != address)
                 throw new InvalidOperationException(SubmissionReasons.UnknownGame);
             if (_exports.ContainsKey(gameId)) throw new InvalidOperationException(SubmissionReasons.Migrating);
+            if (_changes.ContainsKey(gameId)) throw new InvalidOperationException(SubmissionReasons.ChangingGame);
             if (_routes[gameId].Owner.Failure is not null)
                 throw new InvalidOperationException(SubmissionReasons.ServerStopped);
             var result = _router.Route(gameId, command);
@@ -206,8 +207,54 @@ public sealed partial class GameServerRuntime : IGameReceiverRegistry, IWorkerTr
 
     public async ValueTask DisposeAsync() => await StopAsync().ConfigureAwait(false);
 
-    private sealed class RoutedReceiver(GameServerRuntime server, string gameId) : ICommandReceiver
+    private sealed class RoutedReceiver(GameServerRuntime server, string gameId) : ICommandReceiver, IProgramReceiver
     {
         public void Receive(ICommand command) => server.Receive(gameId, this, command);
+
+        public IReservedCommands Begin(ICommand first, int count)
+        {
+            lock (server._lifecycle)
+            {
+                if (!server._routes.TryGetValue(gameId, out var route))
+                    throw new InvalidOperationException(SubmissionReasons.UnknownGame);
+                if (count > route.Owner.Capacity - route.Owner.Pending)
+                    throw new InvalidOperationException(SubmissionReasons.QueueFull);
+                Receive(first);
+                route.ChargeDeferred(count - 1);
+                return new ReservedCommands(server, route, this, count - 1);
+            }
+        }
+    }
+
+    // The reservation belongs to the stable proxy. Transfer and recovery move
+    // its charge with the game. Converting a slot never needs extra capacity.
+    private sealed class ReservedCommands(GameServerRuntime server, GameProxy route,
+        RoutedReceiver receiver, int remaining) : IReservedCommands
+    {
+        public void Receive(ICommand command)
+        {
+            lock (server._lifecycle)
+            {
+                if (remaining == 0) throw new InvalidOperationException("No reserved commands.");
+                route.ChargeDeferred(-1);
+                try { receiver.Receive(command); }
+                catch
+                {
+                    // Hold the charge through publication of the cancellation on shutdown.
+                    route.ChargeDeferred(1);
+                    throw;
+                }
+                remaining--;
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (server._lifecycle)
+            {
+                route.ChargeDeferred(-remaining);
+                remaining = 0;
+            }
+        }
     }
 }

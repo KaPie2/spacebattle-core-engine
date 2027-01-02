@@ -174,3 +174,31 @@ Windows, SDK 8.0.400. Оба запуска завершились с кодом
 - Та же команда с `--configuration Debug` и `--results-directory artifacts/roles-final-debug` — код 0, 511 прошли, 0 упали, 0 пропущены. Строки 5930/6143 (96,53%), ветвления 2499/2719 (91,91%).
 - В обоих отчётах для каждой метрики проверено `covered * 10 > valid * 9`. В Release остались 200 непокрытых исходов, в том числе в запуске сервера, транспорте и координации переноса. Покрытие процессов, запущенных отдельно от тестового хоста, из этих счётчиков не следует.
 - `dotnet format SpaceBattle.sln --verify-no-changes` не прошёл. Повтор с `--no-restore` вернул 2, замечания WHITESPACE только в неизменённых ShipServerIntegrationTests.cs, WorkerBalancingTests.cs и WorkerTransferTests.cs. С `--include` для изменённых C#-файлов код 0.
+
+## 02.01.2027 — П5 на feature/access-roles, edd659d
+
+Windows, SDK 8.0.400. [Матрица, локальные сценарии, команды запуска и границы доказательства](p5/AUDIT.md). Проверялся коммит с ролями и расширенными тестами. Изменений исполнения сервера в рамках аудита нет.
+
+- `dotnet build SpaceBattle.sln --configuration Release` завершился с кодом 0. `dotnet test SpaceBattle.sln --configuration Release --no-build --collect "XPlat Code Coverage" --logger "trx;LogFileName=p5.trx" --results-directory artifacts/p5-edd659d` — код 0, 511 прошли, пропущено и упало 0. Cobertura одного запуска — строки 4862/5042 (96,43%), ветвления 2507/2707 (92,61%).
+- Отдельная диагностика с CustomAfterMicrosoftCommonTargets — код 0, 8 наблюдений воспроизведены. Сюда входят дефекты D1–D5, поведение D6 и возврат scope при ошибке регистрации. В основной счётчик они не включены. После обычной сборки повторная репетиция — код 0, 17 из 17, в TRX нет P5Probe.
+- `dotnet format SpaceBattle.sln --verify-no-changes` — код 2. WHITESPACE в ShipServerIntegrationTests.cs (28–29), WorkerBalancingTests.cs (53) и WorkerTransferTests.cs (108–109). В CI проверка порога остаётся открытой задачей К2.
+- `python scripts/check_harness.py`, `python -m unittest discover -s scripts/tests` (7 тестов), `node --check SpaceBattle.Server/wwwroot/monitor.js` и `git diff --check` прошли. Проверялись локальные процессы. Физические ноутбуки, браузерный сценарий, GitHub Actions и аварийный перезапуск владельца в эту проверку не входили.
+
+## 02.01.2027 — повторный П5 после D1–D3, feature/access-roles поверх edd659d
+
+Windows, SDK 8.0.400, рабочее дерево. [Отчёт и сценарии](p5/AUDIT.md). Целевая выборка SessionAdmission, ModeBoundary и CombatBoundary прошла 43/43. Сборка Release прошла с предупреждениями CS9057. Для каждой конфигурации взят один отчёт Cobertura из соответствующего запуска.
+
+| Запуск | Прошли | Строки | Ветвления |
+| --- | --- | --- | --- |
+| Release, artifacts/p5-release | 523/523 | 4974/5162 (96,36%) | 2563/2779 (92,23%) |
+| Debug, artifacts/p5-debug | 523/523 | 6091/6310 (96,53%) | 2557/2795 (91,48%) |
+
+Репетиция в artifacts/p5-demo-new прошла 29/29, включая 12 новых сценариев. В TRX репетиции и полного Release нет P5Probe. Отдельно в artifacts/p5-probes-repeat воспроизведены четыре наблюдения, включая D4, D5, D6 и возврат scope. Условия преподавателя по-прежнему неизвестны. Браузер, физическая сеть, восстановление после гибели процесса и GitHub Actions не проверялись.
+
+Форматирование изменённых C# прошло. Полный dotnet format вернул 2 с прежними замечаниями в трёх тестовых файлах, перечисленных выше. Проверка документации, семь тестов скриптов, синтаксис monitor.js и git diff --check прошли.
+
+## 02.01.2027 — D4, feature/access-roles поверх edd659d и D1–D3
+
+До исправления упали 5 из 8 примеров CollisionUsesExecutedStep, включая пропущенное столкновение и преждевременный урон. После изменения прошли 64/64 целевых теста и 539/539 тестов решения в Release. Сборка Release успешна. По счётчикам Cobertura в artifacts/d4-release покрыты 5005/5193 строк (96,38%) и 2576/2793 ветвлений (92,23%). Debug после D4 не запускался.
+
+Форматирование четырёх изменённых файлов решения прошло. Полная проверка вернула 2 из-за тех же трёх файлов. Проверка документации и git diff --check прошли. Сценарий CrossedShip перенесён из диагностики в [штатный набор](../SpaceBattle.Lib.Tests/Server/CombatBoundaryTests.cs).

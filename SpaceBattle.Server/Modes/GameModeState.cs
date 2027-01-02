@@ -48,6 +48,9 @@ public sealed class GameModeContext(
 {
     private CancellationTokenSource? _cts;
 
+    internal Func<CancellationToken, Task> DelayStep { get; init; } = DefaultDelay;
+    internal static Task DefaultDelay(CancellationToken token) => Task.Delay(TimeSpan.FromMilliseconds(450), token);
+
     public string GameId { get; } = gameId;
     public GameServerOptions Options { get; } = options;
     public ConfiguredGameFactory Factory { get; } = factory;
@@ -116,7 +119,7 @@ public sealed class RealtimeGameModeState : IGameModeState
 
 public sealed class ProgrammedGameModeState : IGameModeState
 {
-    private int _running;
+    private AdmittedProgram? _active;
 
     public ProgrammedGameModeState(string opponent)
     {
@@ -128,18 +131,14 @@ public sealed class ProgrammedGameModeState : IGameModeState
 
     public string Name => "programmed";
     public string Opponent { get; }
-    public bool ProgramRunning => Volatile.Read(ref _running) == 1;
+    public bool ProgramRunning => Volatile.Read(ref _active) is not null;
 
-    public void Enter(GameModeContext context)
-    {
-        Interlocked.Exchange(ref _running, 0);
-        context.Cancel();
-    }
+    public void Enter(GameModeContext context) => context.Cancel();
 
     public void Exit(GameModeContext context)
     {
         context.Cancel();
-        Interlocked.Exchange(ref _running, 0);
+        Interlocked.Exchange(ref _active, null)?.Dispose();
     }
 
     public CommandAcceptedResponseDto SubmitCommand(CommandRequestDto request, CommandSubmissionService submissions) =>
@@ -159,9 +158,11 @@ public sealed class ProgrammedGameModeState : IGameModeState
         if (request.Generation != expectedGeneration)
             return new(false, SubmissionReasons.StaleGeneration, Array.Empty<string>());
 
-        if (Interlocked.CompareExchange(ref _running, 1, 0) != 0)
+        if (ProgramRunning)
             return new(false, "Программа ходов уже выполняется.", Array.Empty<string>());
 
+        var steps = new List<CommandRequestDto>(request.Steps.Count);
+        AdmittedProgram program;
         try
         {
             foreach (var step in request.Steps)
@@ -169,57 +170,43 @@ public sealed class ProgrammedGameModeState : IGameModeState
                 if (step is null || string.IsNullOrWhiteSpace(step.Command))
                     throw new InvalidOperationException(SubmissionReasons.UnknownCommand);
                 context.Factory.ValidateCommandArguments(context.GameId, step.Command, step.Arguments);
+                steps.Add(new(context.GameId, step.Command, step.Arguments, request.Generation,
+                    Guid.NewGuid().ToString("N"), request.ResultChannelId));
             }
+            program = context.Submissions.SubmitProgram(steps);
         }
         catch (InvalidOperationException error)
         {
-            Interlocked.Exchange(ref _running, 0);
             return new(false, error.Message, Array.Empty<string>());
         }
 
+        // The registry holds the mode lock until the entire admission is published.
         var token = context.ResetToken();
-        var ids = request.Steps.Select(_ => Guid.NewGuid().ToString()).ToArray();
-        var steps = request.Steps.ToArray();
-        var useBot = string.Equals(Opponent, "bot", StringComparison.Ordinal);
+        Volatile.Write(ref _active, program);
+        _ = ContinueAsync(context, program, steps.Count, token);
+        return new(true, null, steps.Select(step => step.CommandId!).ToArray());
+    }
 
-        _ = Task.Run(async () =>
+    private async Task ContinueAsync(GameModeContext context, AdmittedProgram program, int count, CancellationToken token)
+    {
+        try
         {
-            try
+            for (var index = 0; index < count; index++)
             {
-                for (var i = 0; i < steps.Length; i++)
+                if (index > 0)
                 {
-                    token.ThrowIfCancellationRequested();
-                    if (context.Factory.ReadOutcome(context.GameId) is not null)
-                        break;
-
-                    var step = steps[i];
-                    var accepted = context.Submissions.Submit(new CommandRequestDto(
-                        context.GameId,
-                        step.Command,
-                        step.Arguments,
-                        request.Generation,
-                        ids[i],
-                        request.ResultChannelId));
-                    if (!accepted.Accepted)
-                        break;
-
-                    if (useBot)
-                        BotOpponentDriver.TryExecuteBotTurn(context);
-
-                    if (i + 1 < steps.Length)
-                        await Task.Delay(TimeSpan.FromMilliseconds(450), token);
+                    await context.DelayStep(token).ConfigureAwait(false);
+                    if (context.Factory.ReadOutcome(context.GameId) is not null || !program.SubmitNext()) break;
                 }
+                if (Opponent == "bot") BotOpponentDriver.TryExecuteBotTurn(context, token);
             }
-            catch (OperationCanceledException)
-            {
-            }
-            finally
-            {
-                Interlocked.Exchange(ref _running, 0);
-            }
-        }, CancellationToken.None);
-
-        return new(true, null, ids);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        finally
+        {
+            program.Dispose();
+            Interlocked.CompareExchange(ref _active, null, program);
+        }
     }
 }
 
@@ -251,7 +238,7 @@ public static class BotOpponentDriver
             {
                 if (context.Factory.ReadOutcome(context.GameId) is not null)
                     break;
-                TryExecuteBotTurn(context);
+                TryExecuteBotTurn(context, token);
             }
         }
         catch (OperationCanceledException)
@@ -259,7 +246,7 @@ public static class BotOpponentDriver
         }
     }
 
-    public static void TryExecuteBotTurn(GameModeContext context)
+    public static void TryExecuteBotTurn(GameModeContext context, CancellationToken token = default)
     {
         try
         {
@@ -281,13 +268,17 @@ public static class BotOpponentDriver
             var chosen = ChooseCommand(bot, player, rules, allowed);
             if (chosen is null) return;
 
-            var generation = context.CurrentGeneration();
-            context.Submissions.Submit(new CommandRequestDto(
-                context.GameId,
-                chosen.Value.Command,
-                chosen.Value.Arguments,
-                generation,
-                "bot-" + Guid.NewGuid().ToString("N")[..8]));
+            lock (context.Options.GameGate)
+            {
+                var generation = context.CurrentGeneration();
+                if (token.IsCancellationRequested) return;
+                context.Submissions.Submit(new CommandRequestDto(
+                    context.GameId,
+                    chosen.Value.Command,
+                    chosen.Value.Arguments,
+                    generation,
+                    "bot-" + Guid.NewGuid().ToString("N")[..8]));
+            }
         }
         catch
         {
@@ -367,6 +358,7 @@ public sealed class GameModeRegistry
 
     private readonly ConcurrentDictionary<string, GameSlotState> _slots = new(StringComparer.Ordinal);
     private readonly GameServerOptions _options;
+    internal Func<CancellationToken, Task> DelayStep { get; set; } = GameModeContext.DefaultDelay;
     internal object GameGate => _options.GameGate;
     private readonly ConfiguredGameFactory _factory;
     private readonly CommandSubmissionService _submissions;
@@ -381,7 +373,7 @@ public sealed class GameModeRegistry
 
     private GameSlotState GetOrCreateSlot(string gameId) =>
         _slots.GetOrAdd(gameId, id => new GameSlotState(
-            new GameModeContext(id, _options, _factory, _submissions),
+            new GameModeContext(id, _options, _factory, _submissions) { DelayStep = DelayStep },
             new RealtimeGameModeState("manual")));
 
     public GameModeViewDto ReadMode(string gameId)
@@ -393,10 +385,18 @@ public sealed class GameModeRegistry
         }
     }
 
-    public GameModeViewDto SetMode(string gameId, SetGameModeRequestDto request)
+    public GameModeViewDto SetMode(string gameId, SetGameModeRequestDto request) =>
+        PrepareMode(gameId, request)();
+
+    internal Func<GameModeViewDto> PrepareMode(string gameId, SetGameModeRequestDto request)
     {
         ArgumentNullException.ThrowIfNull(request);
         var nextState = CreateMode(new(request.Mode, request.Opponent));
+        return () => SetMode(gameId, nextState);
+    }
+
+    private GameModeViewDto SetMode(string gameId, IGameModeState nextState)
+    {
         var slot = GetOrCreateSlot(gameId);
         lock (slot.Gate)
         {
@@ -411,7 +411,10 @@ public sealed class GameModeRegistry
     public DslValidationResultDto ValidateRulesDsl(string gameId, string? dsl) =>
         _factory.ValidateRulesDsl(gameId, dsl);
 
-    public GameModeViewDto StartGame(string gameId, StartGameRequestDto request)
+    public GameModeViewDto StartGame(string gameId, StartGameRequestDto request) =>
+        PrepareStart(gameId, request)();
+
+    internal Func<GameModeViewDto> PrepareStart(string gameId, StartGameRequestDto request)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (!ModeFactories.TryGetValue(request.Mode ?? string.Empty, out var createState))
@@ -427,15 +430,20 @@ public sealed class GameModeRegistry
         }
 
         var nextState = createState(string.IsNullOrWhiteSpace(request.Opponent) ? "manual" : request.Opponent);
-        var slot = GetOrCreateSlot(gameId);
-        lock (slot.Gate)
+        effectiveRules ??= _factory.ReadDefaultRules();
+        _factory.ValidateStartRules(gameId, effectiveRules);
+        return () =>
         {
-            slot.State.Exit(slot.Context);
-            _factory.ConfigureAndResetBeforeStart(gameId, effectiveRules);
-            slot.State = nextState;
-            slot.State.Enter(slot.Context);
-            return new GameModeViewDto(slot.State.Name, slot.State.Opponent, slot.State.ProgramRunning);
-        }
+            var slot = GetOrCreateSlot(gameId);
+            lock (slot.Gate)
+            {
+                _factory.ConfigureAndResetBeforeStart(gameId, effectiveRules);
+                slot.State.Exit(slot.Context);
+                slot.State = nextState;
+                slot.State.Enter(slot.Context);
+                return new GameModeViewDto(slot.State.Name, slot.State.Opponent, slot.State.ProgramRunning);
+            }
+        };
     }
 
     public GameOutcomeDto ExitGame(string gameId)

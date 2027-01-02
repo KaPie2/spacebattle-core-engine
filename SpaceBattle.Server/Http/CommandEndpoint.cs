@@ -9,7 +9,7 @@ public sealed class CommandEndpoint(CommandSubmissionService submissions, Server
         var response = migration is null ? submissions.Submit(request) : await migration.SubmitAsync(request);
         var status = response.Accepted ? StatusCodes.Status202Accepted : response.Reason switch
         {
-            SubmissionReasons.Migrating => StatusCodes.Status409Conflict,
+            SubmissionReasons.Migrating or SubmissionReasons.ChangingGame => StatusCodes.Status409Conflict,
             SubmissionReasons.DeliveryUncertain => StatusCodes.Status502BadGateway,
             SubmissionReasons.UnknownGame => StatusCodes.Status404NotFound,
             SubmissionReasons.QueueFull => StatusCodes.Status429TooManyRequests,

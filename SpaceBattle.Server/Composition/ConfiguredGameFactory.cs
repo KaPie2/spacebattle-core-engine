@@ -42,20 +42,31 @@ public sealed class ConfiguredGameFactory
 
     private interface ICollisionCheckPolicy
     {
-        void AfterCommand(Ship ship);
+        void Check(Ship ship, NVector start);
+        void Refresh(Ship ship);
     }
 
     private sealed class NoopCollisionCheckPolicy : ICollisionCheckPolicy
     {
-        public void AfterCommand(Ship ship) { }
+        public void Check(Ship ship, NVector start) { }
+        public void Refresh(Ship ship) { }
     }
 
     private sealed class GridCollisionCheckPolicy(ISpatialGrid grid, ICollisionChecker checker) : ICollisionCheckPolicy
     {
-        public void AfterCommand(Ship ship)
+        private sealed class Step(NVector start, NVector velocity) : IMovingObject
         {
-            grid.Add(ship);
-            Ioc.Resolve<ICommand>("Commands.CheckCollision", ship, grid, checker).Execute();
+            public NVector Position { get; set; } = start;
+            public NVector Velocity { get; } = velocity;
+        }
+
+        public void Refresh(Ship ship) => grid.Add(ship);
+
+        public void Check(Ship ship, NVector start)
+        {
+            var end = ship.Position;
+            var step = new Step(start, new NVector(end[0] - start[0], end[1] - start[1]));
+            Ioc.Resolve<ICommand>("Commands.CheckCollision", ship, grid, checker, step).Execute();
         }
     }
 
@@ -71,7 +82,8 @@ public sealed class ConfiguredGameFactory
 
     private sealed class DelegatingCollisionPolicy(Func<ICollisionCheckPolicy> current) : ICollisionCheckPolicy
     {
-        public void AfterCommand(Ship ship) => current().AfterCommand(ship);
+        public void Check(Ship ship, NVector start) => current().Check(ship, start);
+        public void Refresh(Ship ship) => current().Refresh(ship);
     }
 
     private sealed record GameConfiguration(
@@ -295,11 +307,24 @@ public sealed class ConfiguredGameFactory
                     }
                 }))).Execute();
 
+            Ioc.Resolve<App.ICommand>("IoC.Register", "Ship.MoveAndCheck",
+                (Func<object[], object>)(args =>
+                {
+                    var move = Ioc.Resolve<ICommand>("Ship.Move", args);
+                    var ship = args[0] is Ship direct ? direct : (Ship)((IDictionary<string, object>)args[0])["Ship"];
+                    return new CallbackCommand(() =>
+                    {
+                        var start = ship.Position;
+                        move.Execute();
+                        collisionPolicy.Check(ship, start);
+                    });
+                })).Execute();
+
             Ioc.Resolve<App.ICommand>("IoC.Register", "Ship.CheckCollisions",
                 (Func<object[], object>)(args => new CallbackCommand(() =>
                 {
                     var ship = args[0] is Ship direct ? direct : (Ship)((IDictionary<string, object>)args[0])["Ship"];
-                    collisionPolicy.AfterCommand(ship);
+                    collisionPolicy.Check(ship, ship.Position);
                 }))).Execute();
 
             Ioc.Resolve<App.ICommand>("IoC.Register", "IMovingObject.Position.Get",
@@ -312,7 +337,11 @@ public sealed class ConfiguredGameFactory
 
             foreach (var (commandName, definition) in definedCommands)
             {
-                var steps = definition.Steps.ToArray();
+                // An explicit check immediately after Move is already covered by its decorator.
+                var steps = definition.Steps
+                    .Where((step, i) => step != "Ship.CheckCollisions" || i == 0 || definition.Steps[i - 1] != "Ship.Move")
+                    .Select(step => step == "Ship.Move" ? "Ship.MoveAndCheck" : step)
+                    .ToArray();
                 Ioc.Resolve<App.ICommand>("IoC.Register", $"Specs.{commandName}",
                     (Func<object[], object>)(_ => steps)).Execute();
                 Ioc.Resolve<App.ICommand>("IoC.Register", $"Commands.{commandName}",
@@ -362,6 +391,15 @@ public sealed class ConfiguredGameFactory
         Publish(gameId);
     }
 
+    internal void ValidateStartRules(string gameId, GameRulesSnapshotDto rules)
+    {
+        var errors = new List<string>();
+        GameRulePolicyCatalog.Validate(rules, _gameConfigs[gameId].DefinedCommands, errors);
+        if (errors.Count > 0) throw new ArgumentException(string.Join(" ", errors));
+        if (rules.CheckCollisions && _initialObjects[gameId].Any(ship => ship.Position.Length < 2))
+            throw new ArgumentException("Collision checks require two-dimensional positions.");
+    }
+
     public void ConfigureAndResetBeforeStart(string gameId, GameRulesSnapshotDto? customRules)
     {
         if (!_gameConfigs.TryGetValue(gameId, out var existing) ||
@@ -372,11 +410,7 @@ public sealed class ConfiguredGameFactory
         }
 
         var nextRules = customRules ?? ReadDefaultRules();
-        var errors = new List<string>();
-        GameRulePolicyCatalog.Validate(nextRules, existing.DefinedCommands, errors);
-        if (errors.Count > 0)
-            throw new ArgumentException(string.Join(" ", errors));
-
+        ValidateStartRules(gameId, nextRules);
         var allowed = GameRulePolicyCatalog.ResolveEffectiveCommands(nextRules, existing.DefinedCommands);
         var grid = _grids[gameId];
         var checker = _checkers[gameId];
@@ -606,6 +640,8 @@ public sealed class ConfiguredGameFactory
         // Only immutable IDs and validated arguments cross the HTTP/worker boundary. IoC is resolved inside the game's scope.
         return new CallbackCommand(() =>
         {
+            if (!_gameConfigs.TryGetValue(request.GameId, out var current) || !ReferenceEquals(current, config))
+                throw new InvalidOperationException(SubmissionReasons.StaleGeneration);
             if (_outcomes.TryGetValue(request.GameId, out var currentOutcome) && currentOutcome is not null)
                 throw new InvalidOperationException("Игра завершена.");
 
@@ -614,8 +650,13 @@ public sealed class ConfiguredGameFactory
             if (ship.Health <= 0)
                 throw new CommandException($"Корабль {objectId} уничтожен.");
 
-            Ioc.Resolve<ICommand>($"Commands.{commandName}", obj, boundArgs).Execute();
-            Ioc.Resolve<ICollisionCheckPolicy>("Collision.Policy").AfterCommand(ship);
+            var policy = Ioc.Resolve<ICollisionCheckPolicy>("Collision.Policy");
+            try { Ioc.Resolve<ICommand>($"Commands.{commandName}", obj, boundArgs).Execute(); }
+            finally
+            {
+                // A failed macro can still have committed earlier moves or velocity changes.
+                policy.Refresh(ship);
+            }
             _log($"Executed {commandName}: game={request.GameId}, object={objectId}, commandId={request.CommandId}, " +
                 FormatShipTelemetry(commandName, ship));
         });

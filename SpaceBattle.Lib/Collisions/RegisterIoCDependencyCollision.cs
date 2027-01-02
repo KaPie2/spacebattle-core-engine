@@ -35,7 +35,7 @@ public class RegisterIoCDependencyCollision : ICommand
                 var grid = (ISpatialGrid)args[1];
                 var checker = (ICollisionChecker)args[2];
 
-                return new CheckCollisionCommand(obj, grid, checker);
+                return new CheckCollisionCommand(obj, grid, checker, args.Length > 3 ? (IMovingObject)args[3] : null);
             }
         ).Execute();
     }

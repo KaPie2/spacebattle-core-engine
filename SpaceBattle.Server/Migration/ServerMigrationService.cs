@@ -116,6 +116,7 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
         {
             if (_stopping) throw new InvalidOperationException(SubmissionReasons.ServerStopped);
             game = _options.Games.SingleOrDefault(g => g.Id == gameId) ?? throw new KeyNotFoundException(gameId);
+            if (_runtime.IsChanging(gameId)) throw new InvalidOperationException(SubmissionReasons.ChangingGame);
             if (!_exporting.TryAdd(gameId, (operationId, target))) throw new InvalidOperationException(SubmissionReasons.Migrating);
         }
         var paused = false;

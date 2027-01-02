@@ -30,6 +30,58 @@ public class CombatBoundaryTests : IDisposable
 
     private static Ship ShipAt(int x) => new("ship", new(x, 0), new(0, 0), new([90, 360]), 0, 0);
 
+    [Theory]
+    [InlineData(10, 5, 0, 0, 0, true)]     // Cross a stationary ship.
+    [InlineData(10, 10, 0, 0, 0, true)]    // End of this step.
+    [InlineData(10, 11, 0, 0, 0, true)]    // Within the server's 1.5-unit radius.
+    [InlineData(10, 12, 0, 0, 0, false)]
+    [InlineData(10, 15, 0, 0, 0, false)]   // Only the next step reaches it.
+    [InlineData(10, 5, 2, 0, 0, false)]
+    [InlineData(10, 5, -5, 0, 10, true)]   // Meet at t = 0.5.
+    [InlineData(10, 5, -10, 0, 10, false)] // Same point at different times.
+    [InlineData(100, 15, 0, 0, 0, true)]   // Outside the new position's neighboring cells.
+    [InlineData(-100, -15, 0, 0, 0, true)]
+    public void CollisionUsesExecutedStep(int speed, int x, int y, int vx, int vy, bool hit)
+    {
+        var first = Fighter("ship-1", 0);
+        first.Velocity = [speed, 0];
+        var second = Fighter("ship-2", x);
+        second.Position = [x, y];
+        second.Velocity = [vx, vy];
+        var game = new GameOptions { Id = "g", Objects = [first, second] };
+        var session = _factory.Create(game, new(CheckCollisions: true, CollisionDamage: 5), null);
+        var move = _factory.CreateCommandFactory().Create(new("g", "Move", JsonSerializer.SerializeToElement(new { objectId = "ship-1" }), 0));
+        _scopes.Execute(session.Scope, move);
+        _factory.Publish("g");
+        var ships = _factory.ReadShips("g");
+        Assert.Equal(speed, ships[0].GetProperty("position")[0].GetInt32());
+        Assert.Equal(hit, _factory.ReadCollision("g") is not null);
+        Assert.All(ships.EnumerateArray(), ship => Assert.Equal(hit ? 95 : 100, ship.GetProperty("health").GetInt32()));
+    }
+
+    [Theory]
+    [InlineData(5, "Ship.Rotate", 95)]
+    [InlineData(15, "Ship.Rotate", 100)]
+    [InlineData(5, "Ship.Move", 95)]
+    [InlineData(15, "Ship.Move", 95)]
+    [InlineData(10, "Ship.CheckCollisions", 95)]
+    [InlineData(15, "Ship.CheckCollisions", 100)]
+    public void CollisionChecksEachMoveOnceInConfiguredMacro(int x, string nextStep, int health)
+    {
+        var first = Fighter("ship-1", 0);
+        first.Velocity = [10, 0];
+        var game = new GameOptions { Id = "g", Objects = [first, Fighter("ship-2", x)] };
+        var commands = new Dictionary<string, CommandDefinitionDto>
+        {
+            ["Go"] = new(["Ship.Move", nextStep], GameRulePolicyCatalog.DefaultCommands()["Move"].Arguments)
+        };
+        var session = _factory.Create(game, new(CheckCollisions: true, CollisionDamage: 5), commands);
+        var go = _factory.CreateCommandFactory().Create(new("g", "Go", JsonSerializer.SerializeToElement(new { objectId = "ship-1" }), 0));
+        _scopes.Execute(session.Scope, go);
+        _factory.Publish("g");
+        Assert.All(_factory.ReadShips("g").EnumerateArray(), ship => Assert.Equal(health, ship.GetProperty("health").GetInt32()));
+    }
+
     [Fact]
     public void SpeedFuelAndFireUseDefaultsAndFailWithoutChangingShip()
     {
@@ -111,7 +163,10 @@ public class CombatBoundaryTests : IDisposable
         _factory.ConfigureAndResetBeforeStart("g", new());
         Assert.Null(_factory.ReadOutcome("g"));
         Assert.Null(_factory.ReadCollision("g"));
-        _scopes.Execute(session.Scope, move);
+        Assert.Equal(SubmissionReasons.StaleGeneration,
+            Assert.Throws<InvalidOperationException>(() => _scopes.Execute(session.Scope, move)).Message);
+        var fresh = _factory.CreateCommandFactory().Create(new("g", "Move", JsonSerializer.SerializeToElement(new { objectId = "ship-1" }), 0));
+        _scopes.Execute(session.Scope, fresh);
     }
 
     [Theory]

@@ -100,13 +100,21 @@ public sealed partial class GameServerRuntime
         // One FIFO ledger per game follows its proxy, including late arrivals during transfer.
         private readonly Queue<GameCommandMessage> _unfinished = new();
         public IEnumerable<GameCommandMessage> Unfinished => _unfinished;
-        public int Pending => _unfinished.Count;
+        public int Deferred { get; private set; }
+        public int Pending => _unfinished.Count + Deferred;
+        public void ChargeDeferred(int delta)
+        {
+            Deferred += delta;
+            Owner.Charge(delta);
+        }
         public bool CanReceive => Owner.Phase is LifecyclePhase.Created or LifecyclePhase.Running
-            && !server._exports.ContainsKey(Id) && Owner.Pending < Owner.Capacity && _state.HasRoom;
+            && !server._exports.ContainsKey(Id) && !server._changes.ContainsKey(Id)
+            && Owner.Pending < Owner.Capacity && _state.HasRoom;
 
         public void Rebind(WorkerHost replacement)
         {
             Owner = replacement;
+            replacement.Charge(Deferred);
             _game = replacement.Dispatcher.RegisteredGame(Id);
         }
 
@@ -140,6 +148,11 @@ public sealed partial class GameServerRuntime
                     {
                         _unfinished.Dequeue();
                         Owner.Charge(-1);
+                        if (command is IChange change)
+                        {
+                            server._changes.Remove(Id);
+                            change.Complete();
+                        }
                     }
                 }
             }

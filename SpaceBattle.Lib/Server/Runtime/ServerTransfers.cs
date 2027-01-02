@@ -12,7 +12,7 @@ public sealed partial class GameServerRuntime
         lock (_lifecycle)
         {
             if (!_routes.ContainsKey(id)) throw new KeyNotFoundException(id);
-            if (!CanAccept || _transfers.ContainsKey(id) || !_exports.TryAdd(id, operation))
+            if (!CanAccept || _changes.ContainsKey(id) || _transfers.ContainsKey(id) || !_exports.TryAdd(id, operation))
                 throw new InvalidOperationException("Game cannot be paused.");
         }
         try

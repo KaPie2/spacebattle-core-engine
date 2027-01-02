@@ -214,6 +214,7 @@ public sealed partial class HttpServerTests
         public ServerMigrationService? Migration { get; }
         public WebApplication App { get; }
         public GameServerRuntime Runtime { get; }
+        public GameModeRegistry Modes { get; }
         public ResultChannelRegistry Results { get; }
         public HttpClient Client { get; } = new() { Timeout = Timeout };
 
@@ -245,7 +246,7 @@ public sealed partial class HttpServerTests
             var submissions = new CommandSubmissionService(validator,
                 overrideFactory ?? gameFactory.CreateCommandFactory(), Runtime,
                 new CommandResultTracking(Results, handler, error => log(error.ToString())));
-            var modes = new GameModeRegistry(options, gameFactory, submissions);
+            var modes = Modes = new GameModeRegistry(options, gameFactory, submissions);
             gameFactory.OnGameFinished = (id, _) => modes.FinishGame(id);
             if (migration is not null)
             {

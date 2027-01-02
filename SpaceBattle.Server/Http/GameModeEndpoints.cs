@@ -7,6 +7,9 @@ public static class GameModeEndpoints
     public static void MapModes(this WebApplication app, GameServerRuntime runtime, GameModeRegistry modes,
         ServerMigrationService? migration = null, RouteGroupBuilder? play = null)
     {
+        // Also cancel delayed steps on hosts without inter-server migration.
+        app.Lifetime.ApplicationStopping.Register(modes.StopAll);
+
         IResult WithLocalGame(string id, Func<IResult> action)
         {
             lock (modes.GameGate)
@@ -19,22 +22,42 @@ public static class GameModeEndpoints
             }
         }
 
-        IResult Mode(string id, SetGameModeRequestDto request) => WithLocalGame(id, () =>
+        async Task<IResult> Change<T>(string id, Func<Func<T>> prepare)
         {
             try
             {
-                var view = modes.SetMode(id, request);
-                return Results.Ok(view);
+                Task<T> pending;
+                lock (modes.GameGate)
+                {
+                    if (migration?.ExportTarget(id) is not null)
+                        return Results.Conflict(new GameProgramResponseDto(false, SubmissionReasons.Migrating));
+                    if (!runtime.TryGet(id, out _))
+                        return Results.NotFound(new GameProgramResponseDto(false, SubmissionReasons.UnknownGame));
+                    var apply = prepare();
+                    pending = runtime.ChangeAsync(id, () =>
+                    {
+                        lock (modes.GameGate) return apply();
+                    });
+                }
+                // Never wait for the owner while holding the migration lock.
+                return Results.Ok(await pending);
             }
             catch (ArgumentException error)
             {
                 return Results.BadRequest(new { reason = error.Message });
             }
-        });
+            catch (InvalidOperationException error)
+            {
+                return ProgramResponse(new(false, error.Message));
+            }
+        }
+
+        Task<IResult> Mode(string id, SetGameModeRequestDto request) =>
+            Change(id, () => modes.PrepareMode(id, request));
         play?.MapPost("/{id}/mode", Mode);
         app.MapPost("/games/{id}/mode", (string id, SetGameModeRequestDto request, CancellationToken token) =>
             migration?.Proxy(id)?.RequestAsync("mode", request, token) ??
-            Task.FromResult(Mode(id, request)));
+            Mode(id, request));
 
         IResult ValidateRules(string id, ValidateRulesDslRequestDto request) => WithLocalGame(id, () =>
         {
@@ -46,32 +69,18 @@ public static class GameModeEndpoints
             migration?.Proxy(id)?.RequestAsync("rules/validate", request, token) ??
             Task.FromResult(ValidateRules(id, request)));
 
-        IResult Start(string id, StartGameRequestDto request) => WithLocalGame(id, () =>
-        {
-            try
-            {
-                var view = modes.StartGame(id, request);
-                return Results.Ok(view);
-            }
-            catch (ArgumentException error)
-            {
-                return Results.BadRequest(new { reason = error.Message });
-            }
-        });
+        Task<IResult> Start(string id, StartGameRequestDto request) =>
+            Change(id, () => modes.PrepareStart(id, request));
         play?.MapPost("/{id}/start", Start);
         app.MapPost("/games/{id}/start", (string id, StartGameRequestDto request, CancellationToken token) =>
             migration?.Proxy(id)?.RequestAsync("start", request, token) ??
-            Task.FromResult(Start(id, request)));
+            Start(id, request));
 
-        IResult Exit(string id) => WithLocalGame(id, () =>
-        {
-            var outcome = modes.ExitGame(id);
-            return Results.Ok(outcome);
-        });
+        Task<IResult> Exit(string id) => Change<GameOutcomeDto>(id, () => () => modes.ExitGame(id));
         play?.MapPost("/{id}/exit", Exit);
         app.MapPost("/games/{id}/exit", (string id, CancellationToken token) =>
             migration?.Proxy(id)?.RequestAsync("exit", new { }, token) ??
-            Task.FromResult(Exit(id)));
+            Exit(id));
 
         app.MapPost("/games/{id}/program", async Task<IResult> (string id, GameProgramRequestDto request) =>
         {
@@ -87,7 +96,7 @@ public static class GameModeEndpoints
         var status = result.Reason switch
         {
             SubmissionReasons.UnknownGame => 404,
-            SubmissionReasons.StaleGeneration or SubmissionReasons.Migrating or SubmissionReasons.ResultChannelUnavailable => 409,
+            SubmissionReasons.ChangingGame or SubmissionReasons.StaleGeneration or SubmissionReasons.Migrating or SubmissionReasons.ResultChannelUnavailable => 409,
             SubmissionReasons.QueueFull or SubmissionReasons.ResultChannelFull => 429,
             SubmissionReasons.DeliveryUncertain => 502,
             SubmissionReasons.ServerStopped => 503,
