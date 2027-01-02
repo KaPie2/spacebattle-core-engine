@@ -491,7 +491,8 @@ public sealed class RemoteTransferProcessTests
     private static CommandRequestDto Move(string game, string id) =>
         new(game, "Move", JsonSerializer.SerializeToElement(new { objectId = "ship-1" }), 0, id);
     private static GameMigrationPackage Package(string operation) => new(operation, "game-1", "source", "target", 0,
-        new GameStateSnapshotDto([new("ship-1", [1, 2], [1, 2], 1, 2, 90, 10, 8)], []), 1);
+        new GameStateSnapshotDto([new("ship-1", [1, 2], [1, 2], 1, 2, 90, 10, 8)], []), 1,
+        InitialObjects: [new("ship-1", [0, 0], [1, 2], 1, 2, 100, 10, 8, 100, 100)]);
 
     private sealed class Node : IAsyncDisposable
     {

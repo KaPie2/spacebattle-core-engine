@@ -35,7 +35,8 @@ public sealed record GameMigrationPackage(
     [property: JsonRequired] long Generation,
     GameStateSnapshotDto State,
     [property: JsonRequired] int FormatVersion,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GameModeSnapshotDto? Mode = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] GameModeSnapshotDto? Mode = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<GameObjectSnapshotDto>? InitialObjects = null)
 {
     // Validate before allocating a game scope. The destination chooses its own worker.
     public void ValidateFor(string serverId)

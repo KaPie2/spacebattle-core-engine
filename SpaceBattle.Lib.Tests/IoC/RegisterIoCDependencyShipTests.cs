@@ -19,6 +19,34 @@ public class RegisterIoCDependencyShipTests : IDisposable
         Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Clear").Execute();
     }
 
+    [Theory]
+    [InlineData("Ship.TurnLeft", 8, 45, 1)]
+    [InlineData("Ship.TurnRight", 8, 45, 7)]
+    [InlineData("Ship.TurnLeft", 12, 90, 3)]
+    [InlineData("Ship.TurnRight", 360, 45, 315)]
+    [InlineData("Ship.TurnLeft", 36000000, 270, 27000000)]
+    public void ExplicitTurnUsesDegreesAndPreservesRotationStep(string key, int scale, int degrees, int expected)
+    {
+        new RegisterIoCDependencyShip().Execute();
+        var ship = new Ship("s", new(0, 0), new(1, 0), new([0, scale]), 10, 1, new([2, scale]));
+        Ioc.Resolve<ICommand>(key, ship, new Dictionary<string, object> { ["degrees"] = degrees }).Execute();
+        Assert.Equal(expected, ship.Angle.Degrees);
+        Ioc.Resolve<ICommand>("Ship.TurnRight", ship).Execute();
+        Assert.Equal(new Angle([expected - 2, scale]), ship.Angle);
+    }
+
+    [Fact]
+    public void ExplicitTurnRejectsFractionalStepsBeforeChangingMotion()
+    {
+        new RegisterIoCDependencyShip { VelocityForHeading = ShipHeadingMath.AlongHeading }.Execute();
+        var ship = new Ship("s", new(0, 0), new(2, 0), new([0, 8]), 10, 1);
+        var turn = Ioc.Resolve<ICommand>("Ship.TurnLeft", ship, new Dictionary<string, object> { ["degrees"] = 30 });
+        Assert.Throws<CommandException>(turn.Execute);
+        Assert.Equal(0, ship.Angle.Degrees);
+        Assert.Equal(new NVector(2, 0), ship.Velocity);
+        Assert.Equal(2d, ship.Speed);
+    }
+
     [Fact]
     public void FractionalSpeedSurvivesAlignmentBoostBrakeAndShipJson()
     {

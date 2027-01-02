@@ -9,6 +9,53 @@ namespace SpaceBattle.Lib.Tests.Server;
 public sealed partial class HttpServerTests
 {
     [Fact]
+    public async Task RestartAfterTransferUsesOriginalPositionAndFuel()
+    {
+        var a = Options();
+        a.ServerId = "A";
+        a.Games[0].Objects[0].FuelLevel = 10;
+        a.Games[0].Objects[0].FuelConsumption = 1;
+        var b = Options();
+        b.ServerId = "B";
+        b.Games[0].Id = "another";
+        await using var target = await RunningServer.Start(b, migration: Peer("A", "http://127.0.0.1:1"));
+        await using var source = await RunningServer.Start(a, migration: Peer("B", target.Client.BaseAddress!.ToString()));
+        using var move = await source.Client.PostAsJsonAsync("/commands", Request());
+        move.EnsureSuccessStatusCode();
+        await source.NextLog();
+        Assert.Equal(MigrationStatus.Completed, (await source.Migration!.TransferFromMonitorAsync("game-1", "B")).Status);
+        var current = await target.Client.GetFromJsonAsync<JsonElement>(GamePath + "state");
+        Assert.Equal(1, current.GetProperty("ships")[0].GetProperty("position")[0].GetInt32());
+        Assert.Equal(9, current.GetProperty("ships")[0].GetProperty("fuelLevel").GetInt32());
+        using var restart = await source.Client.PostAsJsonAsync(GamePath + "start", new StartGameRequestDto("realtime", "manual"));
+        restart.EnsureSuccessStatusCode();
+        var reset = await target.Client.GetFromJsonAsync<JsonElement>(GamePath + "state");
+        Assert.Equal(new[] { 0, 0 }, reset.GetProperty("ships")[0].GetProperty("position").Deserialize<int[]>());
+        Assert.Equal(10, reset.GetProperty("ships")[0].GetProperty("fuelLevel").GetInt32());
+    }
+
+    [Fact]
+    public async Task TransferValidatesInitialShipsAndSupportsLegacyPackages()
+    {
+        var options = Options();
+        options.ServerId = "B";
+        options.Games[0].Id = "another";
+        await using var target = await RunningServer.Start(options, migration: Peer("A", "http://127.0.0.1:1"));
+        var current = new GameObjectSnapshotDto("ship-1", [4, 6], [1, 2]);
+        var legacy = new GameMigrationPackage("legacy", "game-1", "A", "B", 0, new([current]), 1);
+        var invalid = legacy with { OperationId = "invalid", InitialObjects = [current with { Id = "missing" }] };
+        Assert.Equal(RemoteAckStatus.Rejected, target.Migration!.Accept(invalid).Status);
+        Assert.False(target.Runtime.TryGet("game-1", out _));
+        Assert.Equal(RemoteAckStatus.Accepted, target.Migration.Accept(legacy).Status);
+        Assert.Equal(RemoteAckStatus.AlreadyAccepted, target.Migration.Accept(legacy).Status);
+        Assert.Equal(RemoteAckStatus.Rejected, target.Migration.Accept(legacy with { InitialObjects = [current] }).Status);
+        using var restart = await target.Client.PostAsJsonAsync(GamePath + "start", new StartGameRequestDto("realtime", "manual"));
+        restart.EnsureSuccessStatusCode();
+        var reset = await target.Client.GetFromJsonAsync<JsonElement>(GamePath + "state");
+        Assert.Equal(new[] { 4, 6 }, reset.GetProperty("ships")[0].GetProperty("position").Deserialize<int[]>());
+    }
+
+    [Fact]
     public void SessionValidationRejectsContradictorySnapshots()
     {
         var ship = new GameObjectSnapshotDto("ship-1", [0, 0], [1, 2]);

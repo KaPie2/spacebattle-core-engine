@@ -214,3 +214,9 @@ Windows, SDK 8.0.400, рабочее дерево. [Отчёт и сценари
 До изменения Move получал HTTP 202 после перезапуска при выходе, победе и поражении. В [SessionRecoveryTests](../SpaceBattle.Lib.Tests/Server/SessionRecoveryTests.cs) команда после восстановления получает HTTP 400 до нового старта. Проверены сохранение исхода, сброс стартовых параметров, отмена двух шагов после одного исполненного, режим programmed/bot, чтение старого формата и отказ при противоречивых данных.
 
 Прошли 69 целевых тестов и 554 из 554 при запуске dotnet test SpaceBattle.sln -c Release --no-build --collect "XPlat Code Coverage". Покрытие строк 5118/5308 (96,42%), ветвлений 2695/2913 (92,51%). Сборка Release, проверка форматирования и node --check SpaceBattle.Server/wwwroot/monitor.js прошли. Сценарий в браузере повторно не запускался.
+
+## 02.01.2027 — D5.1 и D6.1 на feature/gameplay-fixes поверх 5ee2319
+
+Windows, SDK 8.0.400. До исправлений упали 6 из первых 7 новых сценариев. После правок прошёл 41 целевой тест, включая межпроцессный перенос. Полный запуск Release с XPlat Code Coverage в artifacts/fix56-release прошёл 562/562 без пропусков. По счётчикам Cobertura покрыты 5136/5325 строк и 2706/2921 ветвлений.
+
+Сборка Release и форматирование изменённых файлов прошли. Полный dotnet format вернул код 2 из-за WHITESPACE в ShipServerIntegrationTests.cs, WorkerBalancingTests.cs и WorkerTransferTests.cs. Проверка документации и git diff --check прошли.

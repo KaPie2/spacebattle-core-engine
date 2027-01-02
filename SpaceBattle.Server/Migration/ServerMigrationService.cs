@@ -128,10 +128,10 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
             paused = true;
             var state = _games.CaptureDrained(gameId);
             token.ThrowIfCancellationRequested();
-            // Keep the original payload (and duplicate fingerprint) for the default mode.
             return new(operationId, gameId, _options.ServerId, target, game.Generation, state,
                 ServerSnapshotReader.SupportedFormatVersion,
-                mode is { Name: "realtime", Opponent: "manual" } ? null : mode);
+                mode is { Name: "realtime", Opponent: "manual" } ? null : mode,
+                _games.CaptureInitialObjects(gameId));
         }
         catch
         {
@@ -227,20 +227,30 @@ public sealed class ServerMigrationService : IMigrationSourceGameHost
 
     private void Activate(GameMigrationPackage package)
     {
-        var mode = GameModeRegistry.CreateMode(package.Mode ?? new("realtime", "manual"));
+        var savedMode = package.Mode ?? new("realtime", "manual");
+        var mode = GameModeRegistry.CreateMode(savedMode);
+        // Legacy peers only send current objects. In that case Create supplies the baseline.
+        var baseline = package.InitialObjects is { } initial
+            ? new GameSessionSnapshotDto(savedMode, null, initial)
+            : null;
         var validator = new ServerSnapshotValidatorBuilder();
         validator.BeginServer(package.FormatVersion, 0);
         validator.BeginGame(package.GameId, package.Generation, _options.ServerId);
         foreach (var item in package.State.Objects)
             validator.AddObject(item ?? throw new ArgumentException("Missing ship."));
         validator.ConfigureGamePolicy(package.State.Rules, package.State.Commands);
+        if (baseline is not null) validator.ConfigureSession(baseline);
         validator.EndGame();
         validator.EndServer();
         if (!validator.IsValid) throw new ArgumentException(string.Join(" ", validator.Errors));
         var game = ServerRecoveryBootstrap.FromState(package.GameId, package.Generation, package.State);
         new GameServerOptions { Games = [game] }.Validate();
         var session = _games.Create(game, package.State.Rules, package.State.Commands) with { Publish = _games.Publish };
-        try { _runtime.ImportGame(session); }
+        try
+        {
+            if (baseline is not null) _games.RestoreSession(game.Id, baseline);
+            _runtime.ImportGame(session);
+        }
         catch
         {
             _games.Detach(game.Id);

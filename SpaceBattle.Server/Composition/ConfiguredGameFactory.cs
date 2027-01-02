@@ -544,6 +544,12 @@ public sealed class ConfiguredGameFactory
         CommandArgumentBinder.Bind(definition, arguments, knownObjectIds);
     }
 
+    private static GameObjectSnapshotDto CopySnapshot(GameObjectSnapshotDto ship) =>
+        ship with { Position = [.. ship.Position], Velocity = [.. ship.Velocity] };
+
+    internal GameObjectSnapshotDto[] CaptureInitialObjects(string id) =>
+        _initialObjects[id].Select(CopySnapshot).ToArray();
+
     internal GameStateSnapshotDto CaptureDrained(string id)
     {
         var config = _gameConfigs[id];
@@ -593,7 +599,7 @@ public sealed class ConfiguredGameFactory
 
     internal void RestoreSession(string id, GameSessionSnapshotDto session)
     {
-        _initialObjects[id] = session.InitialObjects.ToArray();
+        _initialObjects[id] = session.InitialObjects.Select(CopySnapshot).ToArray();
         _outcomes[id] = session.Outcome;
     }
 

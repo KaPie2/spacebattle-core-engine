@@ -166,10 +166,17 @@ public class RegisterIoCDependencyShip : ICommand
 
     private static Func<Ship, Angle> ResolveTurnDelta(object[] args, int sign)
     {
-        var explicitDegrees = TryResolveIntArg(args, "degrees");
-        return explicitDegrees is { } degrees
-            ? ship => new Angle([sign * degrees, ship.Angle.Denominator])
-            : ResolveRotationDelta(args, sign);
+        if (TryResolveIntArg(args, "degrees") is not { } degrees)
+            return ResolveRotationDelta(args, sign);
+
+        return ship =>
+        {
+            var scale = ship.Angle.Denominator;
+            var scaled = (long)(degrees % 360) * scale;
+            if (scaled % 360 != 0)
+                throw new CommandException($"Cannot turn {degrees} degrees on a {scale}-step scale.");
+            return new Angle([sign * (int)(scaled / 360), scale]);
+        };
     }
 
     private static int? TryResolveIntArg(object[] args, string key) =>
