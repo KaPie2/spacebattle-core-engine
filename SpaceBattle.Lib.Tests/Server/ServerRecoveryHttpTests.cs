@@ -137,6 +137,39 @@ public sealed partial class HttpServerTests
     }
 
     [Fact]
+    public async Task HeadingSurvivesServerRestartBetweenTurns()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"spacebattle-{Guid.NewGuid():N}.json");
+        try
+        {
+            var options = Options();
+            options.FollowHeading = true;
+            options.SaveSnapshotPath = path;
+            var ship = options.Games[0].Objects[0];
+            ship.Velocity = [5, 0];
+            ship.Direction = [0, 8];
+            ship.AngleVelocity = [-1, 8];
+            await using (var first = await RunningServer.Start(options))
+            {
+                using var turn = await first.Client.PostAsJsonAsync("/commands", Request(command: "Rotate"));
+                Assert.Equal(HttpStatusCode.Accepted, turn.StatusCode);
+                await first.App.StopAsync().WaitAsync(Timeout);
+            }
+
+            var restart = Options();
+            restart.RestoreSnapshotPath = path;
+            await using var second = await RunningServer.Start(restart);
+            using var next = await second.Client.PostAsJsonAsync("/commands", Request(command: "Rotate"));
+            Assert.Equal(HttpStatusCode.Accepted, next.StatusCode);
+            using var move = await second.Client.PostAsJsonAsync("/commands", Request());
+            Assert.Equal(HttpStatusCode.Accepted, move.StatusCode);
+            await second.App.StopAsync().WaitAsync(Timeout);
+            Assert.Equal(new NVector(0, -5), second.ReadPosition("game-1"));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public async Task HttpServer_SavesAfterDrain_RestoresAndContinuesMovement()
     {
         var path = Path.Combine(Path.GetTempPath(), $"spacebattle-{Guid.NewGuid():N}.json");

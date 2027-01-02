@@ -94,11 +94,11 @@ public sealed class ConfiguredGameFactory
         IReadOnlyDictionary<string, CommandDefinitionDto>? SnapshotCommands,
         IFuelMovePolicy FuelPolicy,
         IMotionRulePolicy MotionPolicy,
-        Func<NVector, Angle, NVector>? HeadingPolicy,
+        Func<Ship, Angle, NVector>? HeadingPolicy,
         ICollisionCheckPolicy CollisionPolicy);
 
-    private static readonly IReadOnlyDictionary<bool, Func<NVector, Angle, NVector>?> HeadingPolicies =
-        new Dictionary<bool, Func<NVector, Angle, NVector>?>
+    private static readonly IReadOnlyDictionary<bool, Func<Ship, Angle, NVector>?> HeadingPolicies =
+        new Dictionary<bool, Func<Ship, Angle, NVector>?>
         {
             [false] = null,
             [true] = ShipHeadingMath.AlongHeading
@@ -162,13 +162,15 @@ public sealed class ConfiguredGameFactory
         var objects = new Dictionary<string, IDictionary<string, object>>(StringComparer.Ordinal);
         foreach (var item in options.Objects)
         {
+            var velocity = new NVector(item.Velocity);
             var direction = new Angle(item.Direction ?? [0, 360]);
             var maxHealth = item.MaxHealth ?? Ship.DefaultHealth;
             var health = item.Health ?? maxHealth;
             objects.Add(item.Id, new UObject(new Dictionary<string, object>(StringComparer.Ordinal)
             {
                 ["Position"] = new NVector(item.Position),
-                ["Velocity"] = new NVector(item.Velocity),
+                ["Velocity"] = velocity,
+                ["Speed"] = item.Speed ?? ShipHeadingMath.Magnitude(velocity),
                 ["Angle"] = direction,
                 ["AngleVelocity"] = new Angle(item.AngleVelocity ?? [0, direction.Denominator]),
                 ["FuelLevel"] = item.FuelLevel ?? 0,
@@ -215,7 +217,8 @@ public sealed class ConfiguredGameFactory
             values["Health"] = health;
             values["MaxHealth"] = maxHealth;
             values["Ship"] = new Ship(id, (NVector)values["Position"], (NVector)values["Velocity"],
-                direction, (int)values["FuelLevel"], (int)values["FuelConsumption"], rotation, health, maxHealth);
+                direction, (int)values["FuelLevel"], (int)values["FuelConsumption"], rotation, health, maxHealth,
+                values.TryGetValue("Speed", out var speed) ? (double)speed : null);
         }
 
         ISpatialGrid grid = null!;
@@ -230,7 +233,7 @@ public sealed class ConfiguredGameFactory
             new RegisterIoCDependencyCollision().Execute();
             new RegisterIoCDependencyShip
             {
-                VelocityForHeading = (velocity, angle) => _gameConfigs[gameId].HeadingPolicy?.Invoke(velocity, angle) ?? velocity,
+                VelocityForHeading = (ship, angle) => _gameConfigs[gameId].HeadingPolicy?.Invoke(ship, angle) ?? ship.Velocity,
                 FuelPolicy = new DelegatingFuelPolicy(() => _gameConfigs[gameId].FuelPolicy),
                 MotionPolicy = new DelegatingMotionPolicy(() => _gameConfigs[gameId].MotionPolicy)
             }.Execute();
@@ -436,7 +439,8 @@ public sealed class ConfiguredGameFactory
             dict["Health"] = health;
             dict["MaxHealth"] = maxHealth;
 
-            var ship = new Ship(snapshot.Id, pos, vel, dir, snapshot.FuelLevel, snapshot.FuelConsumption, rot, health, maxHealth);
+            var ship = new Ship(snapshot.Id, pos, vel, dir, snapshot.FuelLevel, snapshot.FuelConsumption, rot, health, maxHealth, snapshot.Speed);
+            dict["Speed"] = ship.Speed;
             dict["Ship"] = ship;
             resetShips.Add(ship);
         }
@@ -589,7 +593,7 @@ public sealed class ConfiguredGameFactory
         return new(ship.ShipId, ship.Position, ship.Velocity, ship.Direction[0], velocity[0],
             ship.FuelLevel, ship.FuelConsumption, ship.Direction[1],
             hasCustomHealth ? shipObj.Health : null,
-            hasCustomHealth ? shipObj.MaxHealth : null);
+            hasCustomHealth ? shipObj.MaxHealth : null, ship.Speed);
     }
 
     public JsonElement ReadShips(string id) => _published[id];

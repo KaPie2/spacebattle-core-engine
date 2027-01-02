@@ -31,6 +31,8 @@ public class Ship : IMovingObject, IRotatingObject, IFuelable
         }
     }
 
+    public double Speed { get; private set; }
+
     public NVector Velocity
     {
         get => _velocity;
@@ -38,8 +40,15 @@ public class Ship : IMovingObject, IRotatingObject, IFuelable
         {
             ArgumentNullException.ThrowIfNull(value);
             _ = _position + value;
-            _velocity = value;
+            SetMotion(value, ShipHeadingMath.Magnitude(value));
         }
+    }
+
+    // A heading change projects the same speed onto the integer grid.
+    internal void SetMotion(NVector velocity, double speed)
+    {
+        _velocity = velocity;
+        Speed = speed;
     }
 
     public Angle Angle
@@ -105,7 +114,8 @@ public class Ship : IMovingObject, IRotatingObject, IFuelable
         int fuelConsumption,
         Angle? angleVelocity = null,
         int health = DefaultHealth,
-        int maxHealth = DefaultHealth)
+        int maxHealth = DefaultHealth,
+        double? speed = null)
     {
         ArgumentNullException.ThrowIfNull(id);
         ArgumentOutOfRangeException.ThrowIfNegative(fuelLevel);
@@ -121,6 +131,9 @@ public class Ship : IMovingObject, IRotatingObject, IFuelable
         _id = id;
         _position = position;
         _velocity = velocity;
+        Speed = speed ?? ShipHeadingMath.Magnitude(velocity);
+        if (!double.IsFinite(Speed) || Speed < 0)
+            throw new ArgumentOutOfRangeException(nameof(speed));
         _angle = direction;
         _angleVelocity = angleVelocity ?? new Angle(new int[] { 0, direction.Denominator });
         _fuelLevel = fuelLevel;
@@ -179,8 +192,9 @@ public class Ship : IMovingObject, IRotatingObject, IFuelable
             ShipId = Id.ToString() ?? string.Empty,
             Position = posCoords,
             Velocity = velCoords,
+            Speed = ShipHeadingMath.SpeedForSnapshot(Velocity, Speed),
             Direction = new int[] { Angle.Degrees, Angle.Denominator },
-            AngleVelocity = new int[] { AngleVelocity.Degrees, AngleVelocity.Denominator },
+            AngleVelocity = new int[] { AngleVelocity.SignedSteps, AngleVelocity.Denominator },
             FuelLevel = FuelLevel,
             FuelConsumption = FuelConsumption,
             Health = Health,
@@ -198,14 +212,14 @@ public class Ship : IMovingObject, IRotatingObject, IFuelable
         ArgumentNullException.ThrowIfNull(snapshot);
         var (position, velocity, direction) = snapshot switch
         {
-            { Position: { } pos, Velocity: { } vel, Direction: { Length: >= 2 } dir } => (pos, vel, dir),
+            { Position: { } pos, Velocity: { } vel, Direction: { Length: 2 } dir } => (pos, vel, dir),
             _ => throw new ArgumentException("Снимок корабля содержит некорректные геометрические данные.", nameof(snapshot))
         };
 
         var angleVelocity = snapshot.AngleVelocity switch
         {
             null => null,
-            { Length: >= 2 } raw => new Angle(raw),
+            { Length: 2 } raw => new Angle(raw),
             _ => throw new ArgumentException("Снимок корабля содержит некорректную угловую скорость.", nameof(snapshot))
         };
 
@@ -221,7 +235,8 @@ public class Ship : IMovingObject, IRotatingObject, IFuelable
             snapshot.FuelConsumption,
             angleVelocity,
             health,
-            maxHealth
+            maxHealth,
+            snapshot.Speed
         );
     }
 

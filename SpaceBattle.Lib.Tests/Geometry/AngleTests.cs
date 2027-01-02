@@ -8,6 +8,37 @@ namespace SpaceBattle.Lib.Tests;
 public class AngleTests
 {
     [Fact]
+    public void EquivalentStepsAreOneDictionaryKey()
+    {
+        var angle = new Angle([-1, 360]);
+        var map = new Dictionary<Angle, string> { [angle] = "north" };
+        Assert.Equal(359, angle.Degrees);
+        Assert.True(angle == new Angle([719, 360]));
+        Assert.Equal("north", map[new Angle([359, 360])]);
+        Assert.True(angle != null);
+        Assert.False(null == angle);
+        Assert.NotEqual(angle, new Angle([-1, 8]));
+        Assert.Throws<ArgumentException>(() => { _ = angle! + new Angle([1, 8]); });
+    }
+
+    [Fact]
+    public void InvalidAngleFailsAtConstruction()
+    {
+        Assert.Throws<ArgumentNullException>(() => new Angle(null!));
+        Assert.Throws<ArgumentException>(() => new Angle([1]));
+        Assert.Throws<ArgumentException>(() => new Angle([1, 2, 3]));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new Angle([1, 0]));
+        Assert.Throws<ArgumentOutOfRangeException>(() => new Angle([1, -8]));
+    }
+
+    [Fact]
+    public void LargeStepsWrapWithoutIntegerOverflow()
+    {
+        var step = new Angle([int.MinValue, int.MaxValue]);
+        Assert.Equal(int.MaxValue - 2, (step + step).Degrees);
+    }
+
+    [Fact]
     public void AddingAnglesReturnsCorrectAnswer()
     {
         var angle1 = new Angle(new int[] { 5, 8 });

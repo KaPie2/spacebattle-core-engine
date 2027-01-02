@@ -4,7 +4,7 @@ namespace SpaceBattle.Lib;
 
 public class RegisterIoCDependencyShip : ICommand
 {
-    public Func<NVector, Angle, NVector>? VelocityForHeading { get; init; }
+    public Func<Ship, Angle, NVector>? VelocityForHeading { get; init; }
     public IFuelMovePolicy? FuelPolicy { get; init; }
     public IMotionRulePolicy? MotionPolicy { get; init; }
 
@@ -112,16 +112,15 @@ public class RegisterIoCDependencyShip : ICommand
     private ICommand CreateRotateCommand(object[] args, Func<Ship, Angle> computeDelta)
     {
         var (ship, state) = ResolveTarget(args);
-        return state is null
-            ? new RotateCommand(ship)
-            : new TransactionalRotateCommand(ship, TryResolveTransactionManager(), state, VelocityForHeading, computeDelta);
+        return new TransactionalRotateCommand(ship, TryResolveTransactionManager(),
+            state ?? new Dictionary<string, object>(), VelocityForHeading, computeDelta);
     }
 
     private static ICommand CreateAlignVelocityCommand(object[] args)
     {
         var (ship, state) = ResolveTarget(args);
         return new TransactionalVelocityCommand(ship, TryResolveTransactionManager(), state,
-            s => ShipHeadingMath.AlongHeading(s.Velocity, s.Angle));
+            s => (ShipHeadingMath.AlongHeading(s, s.Angle), s.Speed));
     }
 
     private static ICommand CreateSpeedChangeCommand(object[] args, int sign)
@@ -133,10 +132,11 @@ public class RegisterIoCDependencyShip : ICommand
             if (s.Velocity.Size != 2)
                 throw new ArgumentException("Speed change requires a 2D velocity.");
 
-            var speed = Math.Sqrt((double)s.Velocity[0] * s.Velocity[0] + (double)s.Velocity[1] * s.Velocity[1]);
-            var nextSpeed = Math.Max(0, checked((int)Math.Round(speed)) + sign * delta);
-            var heading = speed > 0 ? HeadingFromVelocity(s.Velocity, s.Angle.Denominator) : s.Angle;
-            return ShipHeadingMath.VectorForSpeed(nextSpeed, heading);
+            var nextSpeed = Math.Max(0, s.Speed + (double)sign * delta);
+            var heading = s.Speed == 0 || s.Velocity == ShipHeadingMath.AlongHeading(s, s.Angle)
+                ? s.Angle
+                : HeadingFromVelocity(s.Velocity, s.Angle.Denominator);
+            return (ShipHeadingMath.VectorForSpeed(nextSpeed, heading), nextSpeed);
         });
     }
 
@@ -209,19 +209,19 @@ public class RegisterIoCDependencyShip : ICommand
         Ship ship,
         ITransactionManager transactions,
         IDictionary<string, object> state,
-        Func<NVector, Angle, NVector>? velocityForHeading,
+        Func<Ship, Angle, NVector>? velocityForHeading,
         Func<Ship, Angle> computeDelta) : ICommand
     {
         public void Execute()
         {
             var delta = computeDelta(ship);
             state["Angle"] = ship.Angle;
-            state["AngleVelocity"] = delta;
+            state["AngleVelocity"] = ship.AngleVelocity;
             transactions.BeginTransaction(state);
             try
             {
                 var nextAngle = ship.Angle + delta;
-                var velocity = velocityForHeading?.Invoke(ship.Velocity, nextAngle);
+                var velocity = velocityForHeading?.Invoke(ship, nextAngle);
                 if (velocity is not null)
                 {
                     if (velocity.Size != ship.Position.Size)
@@ -232,7 +232,7 @@ public class RegisterIoCDependencyShip : ICommand
                 transactions.Commit();
                 ship.Angle = nextAngle;
                 if (velocity is not null)
-                    ship.Velocity = velocity;
+                    ship.SetMotion(velocity, ship.Speed);
             }
             catch
             {
@@ -246,7 +246,7 @@ public class RegisterIoCDependencyShip : ICommand
         Ship ship,
         ITransactionManager transactions,
         IDictionary<string, object>? state,
-        Func<Ship, NVector> nextVelocity) : ICommand
+        Func<Ship, (NVector Velocity, double Speed)> nextVelocity) : ICommand
     {
         public void Execute()
         {
@@ -255,13 +255,14 @@ public class RegisterIoCDependencyShip : ICommand
             transactions.BeginTransaction(target);
             try
             {
-                var updated = nextVelocity(ship);
+                var (updated, speed) = nextVelocity(ship);
                 if (updated.Size != ship.Position.Size)
                     throw new ArgumentException("Incompatible velocity dimensions.");
 
                 transactions.SetProperty("Velocity", updated);
+                transactions.SetProperty("Speed", speed);
                 transactions.Commit();
-                ship.Velocity = updated;
+                ship.SetMotion(updated, speed);
             }
             catch
             {

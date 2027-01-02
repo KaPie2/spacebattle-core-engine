@@ -127,9 +127,10 @@ public sealed class GameServerOptions
         {
             if (game.Objects is null || game.Objects.Any(item => item is null ||
                 string.IsNullOrWhiteSpace(item.Id) || item.Position is null || item.Velocity is null ||
+                (item.Speed is { } speed && (!double.IsFinite(speed) || speed < 0)) ||
                 item.Position.Length == 0 || item.Position.Length != item.Velocity.Length ||
-                (item.Direction is not null && (item.Direction.Length < 2 || item.Direction[1] <= 0)) ||
-                (item.AngleVelocity is not null && (item.AngleVelocity.Length < 2 || item.AngleVelocity[1] != (item.Direction?[1] ?? 360))) ||
+                (item.Direction is not null && (item.Direction.Length != 2 || item.Direction[1] <= 0)) ||
+                (item.AngleVelocity is not null && (item.AngleVelocity.Length != 2 || item.AngleVelocity[1] != (item.Direction?[1] ?? 360))) ||
                 item.FuelLevel < 0 || item.FuelConsumption < 0 ||
                 item.MaxHealth is <= 0 || item.Health is < 0 ||
                 (item.Health is { } h && h > (item.MaxHealth ?? SpaceBattle.Lib.Ship.DefaultHealth))) ||
@@ -174,6 +175,7 @@ public sealed class MovingObjectOptions
     public string Id { get; set; } = "";
     public int[] Position { get; set; } = [];
     public int[] Velocity { get; set; } = [];
+    public double? Speed { get; set; }
     public int[]? Direction { get; set; }
     public int[]? AngleVelocity { get; set; }
     public int? FuelLevel { get; set; }

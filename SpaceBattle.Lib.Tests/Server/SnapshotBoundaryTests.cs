@@ -51,8 +51,7 @@ public class SnapshotBoundaryTests
         properties["MaxHealth"] = 150;
         properties["Health"] = 100;
         Assert.Equal(150, GameObjectSnapshotDto.Capture("s", properties).MaxHealth);
-        properties["Angle"] = new Angle([0, 0]);
-        Assert.Throws<InvalidOperationException>(() => GameObjectSnapshotDto.Capture("s", properties));
+        Assert.Throws<ArgumentOutOfRangeException>(() => (legacy with { AngleDenominator = 0 }).ToProperties());
     }
 
     [Theory]

@@ -13,6 +13,10 @@ public class ShipSnapshot
     [JsonPropertyName("velocity")]
     public int[] Velocity { get; set; } = Array.Empty<int>();
 
+    [JsonPropertyName("speed")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? Speed { get; set; }
+
     [JsonPropertyName("direction")]
     public int[] Direction { get; set; } = Array.Empty<int>();
 

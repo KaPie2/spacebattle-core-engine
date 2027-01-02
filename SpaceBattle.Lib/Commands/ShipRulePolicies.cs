@@ -60,19 +60,27 @@ public sealed class FieldBoundsMotionPolicy(int minX, int maxX, int minY, int ma
 
 public static class ShipHeadingMath
 {
-    public static NVector AlongHeading(NVector velocity, Angle heading)
+    public static double Magnitude(NVector velocity)
     {
-        if (velocity.Size != 2)
-            throw new ArgumentException("Following the heading requires a 2D velocity.");
-
-        var speed = Math.Sqrt((double)velocity[0] * velocity[0] + (double)velocity[1] * velocity[1]);
-        var radians = Math.Tau * heading.Degrees / heading.Denominator;
-        return new NVector(
-            checked((int)Math.Round(speed * Math.Cos(radians))),
-            checked((int)Math.Round(speed * Math.Sin(radians))));
+        double squared = 0;
+        for (var i = 0; i < velocity.Size; i++)
+            squared += (double)velocity[i] * velocity[i];
+        return Math.Sqrt(squared);
     }
 
-    public static NVector VectorForSpeed(int speed, Angle heading)
+    // Keep legacy transfer payloads identical when the vector already encodes the exact speed.
+    public static double? SpeedForSnapshot(NVector velocity, double speed) =>
+        speed == Magnitude(velocity) ? null : speed;
+
+    public static NVector AlongHeading(Ship ship, Angle heading)
+    {
+        if (ship.Velocity.Size != 2)
+            throw new ArgumentException("Following the heading requires a 2D velocity.");
+
+        return VectorForSpeed(ship.Speed, heading);
+    }
+
+    public static NVector VectorForSpeed(double speed, Angle heading)
     {
         var radians = Math.Tau * heading.Degrees / heading.Denominator;
         return new NVector(

@@ -2,7 +2,7 @@ using System.Text.Json.Serialization;
 
 namespace SpaceBattle.Lib.Server;
 
-/// <summary>Поэтапный строитель состояния сервера из снимка (результат не включается в интерфейс).</summary>
+/// <summary>РџРѕСЌС‚Р°РїРЅС‹Р№ СЃС‚СЂРѕРёС‚РµР»СЊ СЃРѕСЃС‚РѕСЏРЅРёСЏ СЃРµСЂРІРµСЂР° РёР· СЃРЅРёРјРєР° (СЂРµР·СѓР»СЊС‚Р°С‚ РЅРµ РІРєР»СЋС‡Р°РµС‚СЃСЏ РІ РёРЅС‚РµСЂС„РµР№СЃ).</summary>
 public interface IServerSnapshotBuilder
 {
     void BeginServer(int formatVersion, long generation);
@@ -13,7 +13,7 @@ public interface IServerSnapshotBuilder
     void EndServer();
 }
 
-/// <summary>Дополнительное расширение строителя для передачи правил мира и JSON-определений команд игры.</summary>
+/// <summary>Р”РѕРїРѕР»РЅРёС‚РµР»СЊРЅРѕРµ СЂР°СЃС€РёСЂРµРЅРёРµ СЃС‚СЂРѕРёС‚РµР»СЏ РґР»СЏ РїРµСЂРµРґР°С‡Рё РїСЂР°РІРёР» РјРёСЂР° Рё JSON-РѕРїСЂРµРґРµР»РµРЅРёР№ РєРѕРјР°РЅРґ РёРіСЂС‹.</summary>
 public interface IServerGamePolicyBuilder : IServerSnapshotBuilder
 {
     void ConfigureGamePolicy(
@@ -31,19 +31,25 @@ public sealed record GameObjectSnapshotDto(
     int FuelConsumption = 0,
     int AngleDenominator = 360,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Health = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MaxHealth = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MaxHealth = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Speed = null)
 {
-    public IDictionary<string, object> ToProperties() => new Dictionary<string, object>
+    public IDictionary<string, object> ToProperties()
     {
-        ["Position"] = new NVector(Position),
-        ["Velocity"] = new NVector(Velocity),
-        ["Angle"] = new Angle([Direction, AngleDenominator]),
-        ["AngleVelocity"] = new Angle([AngularVelocity, AngleDenominator]),
-        ["FuelLevel"] = FuelLevel,
-        ["FuelConsumption"] = FuelConsumption,
-        ["Health"] = Health ?? MaxHealth ?? Ship.DefaultHealth,
-        ["MaxHealth"] = MaxHealth ?? Ship.DefaultHealth
-    };
+        var velocity = new NVector(Velocity);
+        return new Dictionary<string, object>
+        {
+            ["Position"] = new NVector(Position),
+            ["Velocity"] = velocity,
+            ["Speed"] = Speed ?? ShipHeadingMath.Magnitude(velocity),
+            ["Angle"] = new Angle([Direction, AngleDenominator]),
+            ["AngleVelocity"] = new Angle([AngularVelocity, AngleDenominator]),
+            ["FuelLevel"] = FuelLevel,
+            ["FuelConsumption"] = FuelConsumption,
+            ["Health"] = Health ?? MaxHealth ?? Ship.DefaultHealth,
+            ["MaxHealth"] = MaxHealth ?? Ship.DefaultHealth
+        };
+    }
 
     public static GameObjectSnapshotDto Capture(string id, IDictionary<string, object> values)
     {
@@ -55,11 +61,13 @@ public sealed record GameObjectSnapshotDto(
         var health = values.TryGetValue("Health", out var rawHealth) ? (int)rawHealth : Ship.DefaultHealth;
         var maxHealth = values.TryGetValue("MaxHealth", out var rawMax) ? (int)rawMax : Ship.DefaultHealth;
         var hasCustomHealth = health != Ship.DefaultHealth || maxHealth != Ship.DefaultHealth;
-        return new(id, Copy((NVector)values["Position"]), Copy((NVector)values["Velocity"]),
-            direction.Degrees, rotation.Degrees,
+        var velocity = (NVector)values["Velocity"];
+        return new(id, Copy((NVector)values["Position"]), Copy(velocity),
+            direction.Degrees, rotation.SignedSteps,
             (int)values["FuelLevel"], (int)values["FuelConsumption"], direction.Denominator,
             hasCustomHealth ? health : null,
-            hasCustomHealth ? maxHealth : null);
+            hasCustomHealth ? maxHealth : null,
+            values.TryGetValue("Speed", out var speed) ? ShipHeadingMath.SpeedForSnapshot(velocity, (double)speed) : null);
     }
 }
 

@@ -227,7 +227,7 @@ public sealed partial class HttpServerTests
                 new RegisterIoCDependencyExceptionHandler().Execute();
                 Ioc.Resolve<App.ICommand>("IoC.Register", "Logger.Log", (Func<object[], object>)(_ => log)).Execute();
             });
-            var gameFactory = new ConfiguredGameFactory(_scopes, log);
+            var gameFactory = new ConfiguredGameFactory(_scopes, log) { FollowHeading = options.FollowHeading };
             Func<ICommand, Exception, ICommand> handler = overrideHandler ??
                 ((command, error) => Ioc.Resolve<ICommand>("Exception.Handler", command, error));
             var recovery = new ServerRecoveryBootstrap(options, gameFactory, _scopes, handler);

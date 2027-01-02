@@ -185,6 +185,8 @@ public sealed class ServerSnapshotValidatorBuilder : IServerGamePolicyBuilder
         var velocity = item.Velocity;
         if (item.AngleDenominator <= 0)
             _errors.Add($"Object '{objectId}' has an invalid angle denominator.");
+        if (item.Speed is { } speed && (!double.IsFinite(speed) || speed < 0))
+            _errors.Add($"Object '{objectId}' has invalid speed.");
         if (item.FuelLevel < 0 || item.FuelConsumption < 0)
             _errors.Add($"Object '{objectId}' has invalid fuel.");
         if (item.MaxHealth is <= 0 || item.Health is < 0 ||

@@ -20,6 +20,23 @@ public class RegisterIoCDependencyShipTests : IDisposable
     }
 
     [Fact]
+    public void FractionalSpeedSurvivesAlignmentBoostBrakeAndShipJson()
+    {
+        new RegisterIoCDependencyShip { VelocityForHeading = ShipHeadingMath.AlongHeading }.Execute();
+        var ship = new Ship("s", new(0, 0), new(1, 1), new([0, 8]), 0, 0, new([1, 8]));
+        Ioc.Resolve<ICommand>("Ship.AlignVelocity", ship).Execute();
+        Assert.Equal(new NVector(1, 0), ship.Velocity);
+        ship = Ship.FromJson(ship.ToJson());
+        Assert.Equal(Math.Sqrt(2), ship.Speed);
+        Ioc.Resolve<ICommand>("Ship.Boost", ship).Execute();
+        Assert.Equal(Math.Sqrt(2) + 1, ship.Speed);
+        Ioc.Resolve<ICommand>("Ship.Brake", ship).Execute();
+        Ioc.Resolve<ICommand>("Ship.Rotate", ship).Execute();
+        Assert.Equal(Math.Sqrt(2), ship.Speed, 12);
+        Assert.Equal(new NVector(1, 1), ship.Velocity);
+    }
+
+    [Fact]
     public void RegisterIoCDependencyShip_RegistersAllStrategiesSuccessfully()
     {
         new RegisterIoCDependencyTransaction().Execute();

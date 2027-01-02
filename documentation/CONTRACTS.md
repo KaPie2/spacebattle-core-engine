@@ -11,7 +11,7 @@
 | IMovingObject | `NVector Position { get; set; }`, `NVector Velocity { get; }`; не Location |
 | IRotatingObject | `Angle Angle { get; set; }`, `Angle AngleVelocity { get; set; }`; не CurrentAngle/AngularVelocity |
 | NVector | `params int[] coords`, Size, readonly indexer, +, Equals/hash, ==/!= |
-| Angle | `int[] degrees`, Degrees/Denominator, +, Equals/==/!=; GetHashCode пока бросает NotImplementedException; Sin/Cos отсутствуют |
+| Angle | Два целых числа `[шаг, N]`, N > 0. `Degrees` — шаг по модулю N, градусы только при N = 360. Сравнение и хеш учитывают N. |
 | ICommandReceiver | `void Receive(ICommand command)`; не обещает единый неблокирующий результат для всех реализаций |
 | IWorkerInbox | `bool TryEnqueue(GameCommandMessage message)`; конкурентный приём, false при полном inbox |
 | GameCommandMessage | `(string GameId, ICommand Command)` — внутрипроцессное сообщение, не сериализуемый wire envelope |
@@ -189,7 +189,7 @@ Runtime использует пул. Нулевой maxWorkerReplacements отк
 
 pending включает выполняемое. running означает активный квант. accepting учитывает общую квоту воркера и возможность приёма в момент наблюдения. Итог приёма определяет POST /commands. HTTP 429 означает переполнение, 503 — остановку или недоступность владельца. Журнал использует GET /ws/results с подпротоколом spacebattle.results.v1, сопоставляет по commandId и не повторяет команды после разрыва.
 
-Корабль содержит id, position и velocity (целочисленные массивы одинаковой ненулевой длины), direction и angularVelocity (целые значения в единицах angleDenominator), fuelLevel и fuelConsumption (целые неотрицательные). Свойства Game.Object — Position, Velocity, Angle, AngleVelocity, FuelLevel, FuelConsumption. Снимок и экран используют Ship.CreateSnapshot(). За изменение топлива отвечает игровая команда.
+Корабль содержит id, position и velocity (целочисленные массивы одинаковой ненулевой длины), direction и angularVelocity (целые значения в единицах angleDenominator), fuelLevel и fuelConsumption (целые неотрицательные). Необязательное поле `speed` в снимке хранит конечный неотрицательный модуль скорости до округления. Поле опускается, если длина `velocity` точно передаёт этот модуль. В старых снимках используется длина `velocity`. Свойства Game.Object — Position, Velocity, Speed, Angle, AngleVelocity, FuelLevel, FuelConsumption. Снимок и экран используют Ship.CreateSnapshot(). За изменение топлива отвечает игровая команда.
 
 Снимок v1 содержит formatVersion, generation, games[].gameId/generation/state и routes по gameId. В state.objects тот же набор полей корабля. Для старых записей без углов и топлива значения по умолчанию равны нулю. После дренирования state.pendingCommands пуст. При импорте описания ожидающих команд должны соответствовать игре, поколению, фабрике и квоте, без resultChannelId. Они ставятся раньше нового HTTP-входа. Владелец worker-N должен существовать в конфигурации. Владелец определяется по GameProxy после возврата квантов и завершения всех переносов.
 

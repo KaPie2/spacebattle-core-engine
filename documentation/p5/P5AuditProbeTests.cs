@@ -1,4 +1,4 @@
-// Opt-in observations for D5–D6 and scope restoration. These assertions reproduce findings, not acceptance criteria.
+// Opt-in observations for D5вЂ“D6 and scope restoration. These assertions reproduce findings, not acceptance criteria.
 using System.Net;
 using System.Net.Http.Json;
 using SpaceBattle.Server;
@@ -41,15 +41,5 @@ public sealed partial class HttpServerTests
         var scopes = new GameScopeFactory(() => throw new InvalidOperationException("setup"));
         Assert.Equal("setup", Assert.Throws<InvalidOperationException>(() => scopes.Create()).Message);
         Assert.Same(original, App.Ioc.Resolve<object>("IoC.Scope.Current"));
-    }
-
-    [Fact]
-    public void P5Probe_Angle()
-    {
-        Assert.Throws<NotImplementedException>(() => new Angle([1, 360]).GetHashCode());
-        Assert.False(new Angle([-1, 360]).Equals(new Angle([359, 360])));
-        Assert.Throws<DivideByZeroException>(() => new Angle([0, 0]).Equals(new Angle([0, 0])));
-        var v = ShipHeadingMath.AlongHeading(new NVector(1, 1), new Angle([0, 360]));
-        Assert.Equal(new NVector(1, 0), v);
     }
 }
