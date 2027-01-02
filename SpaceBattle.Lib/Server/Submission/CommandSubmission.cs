@@ -61,24 +61,23 @@ public sealed class CommandSubmissionService
     public AdmittedProgram SubmitProgram(IReadOnlyList<CommandRequestDto> requests)
     {
         ArgumentNullException.ThrowIfNull(requests);
-        Guard.Require(requests.Count > 0, () => new InvalidOperationException(SubmissionReasons.InvalidArguments));
+        if (requests.Count == 0) throw new InvalidOperationException(SubmissionReasons.InvalidArguments);
         var id = requests[0].GameId;
         var steps = new List<AdmittedProgram.Step>(requests.Count);
         try
         {
             foreach (var request in requests)
             {
-                Guard.Require(request.GameId == id, () => new InvalidOperationException(SubmissionReasons.InvalidArguments));
-                var error = _validator.Validate(request);
-                Guard.Require(error is null, () => new InvalidOperationException(error!));
+                if (request.GameId != id) throw new InvalidOperationException(SubmissionReasons.InvalidArguments);
+                if (_validator.Validate(request) is { } error) throw new InvalidOperationException(error);
                 var (command, reservation) = AttachResultChannel(_factory.Create(request), request, request.ResultChannelId);
                 steps.Add(new(request, command, reservation));
             }
-            var found = _registry.TryGet(id, out var receiver);
-            Guard.Require(found, () => new InvalidOperationException(SubmissionReasons.UnknownGame));
-            var programs = receiver as IProgramReceiver;
-            Guard.Require(programs is not null, () => new InvalidOperationException(SubmissionReasons.ServerStopped));
-            return new AdmittedProgram(steps, programs!.Begin(steps[0].Command, steps.Count));
+            if (!_registry.TryGet(id, out var receiver))
+                throw new InvalidOperationException(SubmissionReasons.UnknownGame);
+            if (receiver is not IProgramReceiver programs)
+                throw new InvalidOperationException(SubmissionReasons.ServerStopped);
+            return new AdmittedProgram(steps, programs.Begin(steps[0].Command, steps.Count));
         }
         catch
         {
@@ -89,24 +88,11 @@ public sealed class CommandSubmissionService
 
     public CommandAcceptedResponseDto Submit(CommandRequestDto request)
     {
-        var error = _validator.Validate(request);
-        return Guard.Match(
-            error is not null,
-            () => new CommandAcceptedResponseDto(false, error, request.CommandId),
-            () => SubmitValidated(request));
-    }
+        if (_validator.Validate(request) is { } error)
+            return new(false, error, request.CommandId);
+        if (!_registry.TryGet(request.GameId, out var receiver))
+            return new(false, "Unknown game.", request.CommandId);
 
-    private CommandAcceptedResponseDto SubmitValidated(CommandRequestDto request)
-    {
-        var found = _registry.TryGet(request.GameId, out var receiver);
-        return Guard.Match(
-            !found,
-            () => new CommandAcceptedResponseDto(false, "Unknown game.", request.CommandId),
-            () => DispatchCommand(request, receiver));
-    }
-
-    private CommandAcceptedResponseDto DispatchCommand(CommandRequestDto request, ICommandReceiver receiver)
-    {
         ICommandResultReservation? reservation = null;
         bool accepted = false;
         try
@@ -123,29 +109,26 @@ public sealed class CommandSubmissionService
         }
         finally
         {
-            Guard.When(!accepted, () => reservation?.Dispose());
+            if (!accepted) reservation?.Dispose();
         }
     }
 
     private (ICommand Command, ICommandResultReservation? Reservation) AttachResultChannel(
-        ICommand command, CommandRequestDto request, string? channelId) =>
-        Guard.Match(
-            channelId is null,
-            () => (command, (ICommandResultReservation?)null),
-            () =>
-            {
-                Guard.Require(_results is not null, () => new InvalidOperationException(SubmissionReasons.ResultChannelUnavailable));
-                var reservation = _results!.Reserve(channelId!);
-                try
-                {
-                    return (_results.Track(command, request, reservation), reservation);
-                }
-                catch
-                {
-                    reservation.Dispose();
-                    throw;
-                }
-            });
+        ICommand command, CommandRequestDto request, string? channelId)
+    {
+        if (channelId is null) return (command, null);
+        if (_results is null) throw new InvalidOperationException(SubmissionReasons.ResultChannelUnavailable);
+        var reservation = _results.Reserve(channelId);
+        try
+        {
+            return (_results.Track(command, request, reservation), reservation);
+        }
+        catch
+        {
+            reservation.Dispose();
+            throw;
+        }
+    }
 }
 
 public sealed class JsonServerSnapshotSerializer
@@ -154,7 +137,8 @@ public sealed class JsonServerSnapshotSerializer
     public string Serialize(ServerSnapshotDto snapshot) => JsonSerializer.Serialize(snapshot ?? throw new ArgumentNullException(nameof(snapshot)), Options);
     public ServerSnapshotDto Deserialize(string json)
     {
-        Guard.Reject(string.IsNullOrWhiteSpace(json), () => new ArgumentException("Snapshot JSON is required.", nameof(json)));
+        if (string.IsNullOrWhiteSpace(json))
+            throw new ArgumentException("Snapshot JSON cannot be empty.", nameof(json));
         return JsonSerializer.Deserialize<ServerSnapshotDto>(json, Options) ?? throw new ArgumentException("Snapshot JSON is invalid.", nameof(json));
     }
 }

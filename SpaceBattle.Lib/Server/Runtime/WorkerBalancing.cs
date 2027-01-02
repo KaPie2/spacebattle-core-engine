@@ -51,32 +51,23 @@ public sealed class WorkerBalancer
 
     public WorkerMove? Observe(IReadOnlyList<WorkerStatus> workers)
     {
-        bool coolingDown = _lastAttempt is long last && _clock.GetElapsedTime(last) < _cooldown;
-        return coolingDown ? null : EvaluateMove(_strategy.Select(workers));
+        if (_lastAttempt is long last && _clock.GetElapsedTime(last) < _cooldown) return null;
+        return EvaluateMove(_strategy.Select(workers));
     }
 
-    private WorkerMove? EvaluateMove(WorkerMove? move) =>
-        move is null
-            ? ResetSamples()
-            : AdvancePair(move);
-
-    private WorkerMove? ResetSamples()
+    private WorkerMove? EvaluateMove(WorkerMove? move)
     {
-        _samples = 0;
-        return null;
-    }
-
-    private WorkerMove? AdvancePair(WorkerMove move)
-    {
+        if (move is null)
+        {
+            _samples = 0;
+            return null;
+        }
         var pair = (move.Source, move.Target);
         _samples = _previous == pair ? _samples + 1 : 1;
         _previous = pair;
-        bool ready = _samples >= _requiredSamples;
-        Guard.When(ready, () =>
-        {
-            _samples = 0;
-            _lastAttempt = _clock.GetTimestamp();
-        });
-        return ready ? move : null;
+        if (_samples < _requiredSamples) return null;
+        _samples = 0;
+        _lastAttempt = _clock.GetTimestamp();
+        return move;
     }
 }

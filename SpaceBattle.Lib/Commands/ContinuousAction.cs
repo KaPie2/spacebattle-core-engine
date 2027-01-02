@@ -33,15 +33,13 @@ internal sealed class ContinuousAction(
         lock (_gate)
         {
             receiver = _firstReceiver;
-            Guard.When(receiver is not null, () =>
-            {
-                Guard.Reject(id is not null && !active.TryAdd(id!, this),
-                    () => new InvalidOperationException($"Action '{id}' is already running."));
-                _firstReceiver = null;
-            });
+            if (receiver is null) return;
+            if (id is not null && !active.TryAdd(id, this))
+                throw new InvalidOperationException($"Action '{id}' is already running.");
+            _firstReceiver = null;
         }
 
-        Guard.When(receiver is not null, () => DispatchFirst(receiver!, command));
+        DispatchFirst(receiver, command);
     }
 
     private void DispatchFirst(ICommandReceiver receiver, ICommand command)
@@ -76,7 +74,8 @@ internal sealed class ContinuousAction(
             _step.Inject(command);
             _firstReceiver = null;
             // A delayed stop for a previous run must not remove its replacement.
-            Guard.When(id is not null, () => active.TryRemove(new KeyValuePair<string, ICommandInjectable>(id!, this)));
+            if (id is not null)
+                active.TryRemove(new KeyValuePair<string, ICommandInjectable>(id, this));
         }
     }
 }

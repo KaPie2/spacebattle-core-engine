@@ -1,6 +1,5 @@
 using System.Net.WebSockets;
 using System.Text.Json;
-using SpaceBattle.Lib;
 
 namespace SpaceBattle.Server;
 
@@ -20,15 +19,25 @@ public sealed class ResultWebSocketSession(ResultChannelRegistry registry, TimeS
         try
         {
             var first = await Task.WhenAny(sender, receiver);
-            var closeStatus = first == receiver
-                ? await CloseAfterReceiverAsync(receiver, sending, sender, channel)
-                : await CloseAfterSenderAsync(sender);
+            WebSocketCloseStatus closeStatus;
+            if (first == receiver)
+            {
+                closeStatus = await receiver;
+                registry.Close(channel);
+                sending.Cancel();
+                try { await sender; }
+                catch (OperationCanceledException) when (sending.IsCancellationRequested) { }
+            }
+            else
+            {
+                await sender;
+                closeStatus = WebSocketCloseStatus.EndpointUnavailable;
+            }
 
             using var closing = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             closing.CancelAfter(sendTimeout);
-            await (socket.State is WebSocketState.Open or WebSocketState.CloseReceived
-                ? socket.CloseOutputAsync(closeStatus, "Result channel closed.", closing.Token)
-                : Task.CompletedTask);
+            if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                await socket.CloseOutputAsync(closeStatus, "Result channel closed.", closing.Token);
             await receiver.WaitAsync(closing.Token);
             await WaitForClientCloseAsync(socket, closing.Token);
         }
@@ -40,31 +49,12 @@ public sealed class ResultWebSocketSession(ResultChannelRegistry registry, TimeS
         {
             registry.Close(channel);
             lifetime.Cancel();
-            Guard.When(socket.State is not WebSocketState.Closed and not WebSocketState.Aborted, socket.Abort);
+            if (socket.State is not WebSocketState.Closed and not WebSocketState.Aborted)
+                socket.Abort();
             try { await Task.WhenAll(sender, receiver, abortObserver); }
             catch (Exception error) when (error is OperationCanceledException or WebSocketException or IOException) { }
             finally { registry.Finish(channel); }
         }
-    }
-
-    private async Task<WebSocketCloseStatus> CloseAfterReceiverAsync(
-        Task<WebSocketCloseStatus> receiver,
-        CancellationTokenSource sending,
-        Task sender,
-        ResultChannel channel)
-    {
-        var closeStatus = await receiver;
-        registry.Close(channel);
-        sending.Cancel();
-        try { await sender; }
-        catch (OperationCanceledException) when (sending.IsCancellationRequested) { }
-        return closeStatus;
-    }
-
-    private static async Task<WebSocketCloseStatus> CloseAfterSenderAsync(Task sender)
-    {
-        await sender;
-        return WebSocketCloseStatus.EndpointUnavailable;
     }
 
     private static async Task ObserveAbortAsync(Task abortRequested, CancellationTokenSource lifetime)

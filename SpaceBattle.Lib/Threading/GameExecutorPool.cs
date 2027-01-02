@@ -37,10 +37,9 @@ public sealed class GameExecutorPool : IDisposable
 
     public bool TryComplete(out Completion completion)
     {
-        var completed = _completed.TryDequeue(out completion!);
-        var executor = completed ? completion.Executor : -1;
-        Guard.When(completed, () => _available.Enqueue(executor));
-        return completed;
+        if (!_completed.TryDequeue(out completion!)) return false;
+        _available.Enqueue(completion.Executor);
+        return true;
     }
 
     private void Run(int index)
@@ -65,11 +64,11 @@ public sealed class GameExecutorPool : IDisposable
         for (int index = 0; index < _started; index++) _threads[index].Join();
     }
 
-    public void Dispose() =>
-        Guard.When(!_disposed, () =>
-        {
-            StopAndJoin();
-            foreach (var mailbox in _mailboxes) mailbox.Dispose();
-            _disposed = true;
-        });
+    public void Dispose()
+    {
+        if (_disposed) return;
+        StopAndJoin();
+        foreach (var mailbox in _mailboxes) mailbox.Dispose();
+        _disposed = true;
+    }
 }

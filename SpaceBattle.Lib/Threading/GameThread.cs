@@ -53,8 +53,8 @@ namespace SpaceBattle.Lib
 
         private void RunLoop()
         {
-            Guard.When(_initialScope is not null, () =>
-                Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", _initialScope!).Execute());
+            if (_initialScope is not null)
+                Ioc.Resolve<App.ICommand>("IoC.Scope.Current.Set", _initialScope).Execute();
 
             while (!_stopRequested)
             {
@@ -63,8 +63,11 @@ namespace SpaceBattle.Lib
         }
 
         // стандартная стратегия извлечения и выполнения команды из очереди
-        private void DefaultExecutionLoop() =>
-            Guard.When(_queue.TryTake(out var cmd, 50), () => ExecuteSafe(cmd!));
+        private void DefaultExecutionLoop()
+        {
+            if (_queue.TryTake(out var cmd, 50))
+                ExecuteSafe(cmd);
+        }
 
         private void ExecuteSafe(ICommand cmd)
         {
@@ -81,7 +84,10 @@ namespace SpaceBattle.Lib
         // ожидание завершения потока
         public void Join() => _thread.Join();
 
-        internal void JoinIfStarted() =>
-            Guard.When((_thread.ThreadState & ThreadState.Unstarted) == 0, () => _thread.Join());
+        internal void JoinIfStarted()
+        {
+            if ((_thread.ThreadState & ThreadState.Unstarted) == 0)
+                _thread.Join();
+        }
     }
 }

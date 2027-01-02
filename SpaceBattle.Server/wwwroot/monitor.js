@@ -58,23 +58,22 @@ let exportsInProgress = {};
 let role = "observer";
 let accessCode = "";
 
-const when = (cond, fn) => (cond ? fn() : undefined);
-
 function setAccess(nextRole, code) {
     role = nextRole;
     accessCode = code;
-    code ? sessionStorage.setItem("gameCode", code) : sessionStorage.removeItem("gameCode");
+    if (code) sessionStorage.setItem("gameCode", code);
+    else sessionStorage.removeItem("gameCode");
     $("#role-name").textContent = { observer: "Наблюдатель", player: "Игрок", admin: "Админ" }[role];
     $("#role-logout").hidden = role === "observer";
     $("#role-open").textContent = role === "observer" ? "Войти по коду" : "Сменить роль";
     programmedQueue.length = 0;
-    when(modeDialog.open, () => modeDialog.close());
+    if (modeDialog.open) modeDialog.close();
     render();
 }
 
 async function lookupRole(code) {
     const response = await fetch("/monitor/role", { headers: { "X-Game-Code": code }, cache: "no-store" });
-    when(!response.ok, () => { throw new Error(); });
+    if (!response.ok) throw new Error();
     const result = await response.json();
     return ["admin", "player"].includes(result.role) ? result.role : "observer";
 }
@@ -84,13 +83,13 @@ async function submitAction(path, request) {
     const code = accessCode;
     headers.set("X-Game-Code", code);
     const response = await fetch(path, { ...request, headers });
-    await when(response.status === 403 && code, async () => {
+    if (response.status === 403 && code) {
         const currentRole = await lookupRole(code).catch(() => "admin");
-        when(currentRole === "observer" && code === accessCode, () => {
+        if (currentRole === "observer" && code === accessCode) {
             setAccess("observer", "");
             upsertLog("access", "Код устарел. Введите новый код сервера.", "bad");
-        });
-    });
+        }
+    }
     return response;
 }
 let wsConnected = false;
@@ -138,7 +137,7 @@ const STARS = Array.from({ length: 44 }, (_, i) => ({
 function el(tag, attrs = {}, text = null) {
     const node = document.createElementNS(SVG_NS, tag);
     for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
-    when(text !== null, () => { node.textContent = text; });
+    if (text !== null) node.textContent = text;
     return node;
 }
 
@@ -172,10 +171,13 @@ const OUTCOME_LABELS = {
 function updateOutcomeBanner(currentState) {
     const outcome = currentState?.outcome;
     outcomeBanner.hidden = !outcome;
-    outcomeText.textContent = outcome
-        ? (OUTCOME_LABELS[outcome.status]?.(outcome) || outcome.reason || "Игра завершена")
-        : "";
-    outcome ? (outcomeBanner.dataset.status = outcome.status) : delete outcomeBanner.dataset.status;
+    if (!outcome) {
+        outcomeText.textContent = "";
+        delete outcomeBanner.dataset.status;
+        return;
+    }
+    outcomeText.textContent = OUTCOME_LABELS[outcome.status]?.(outcome) || outcome.reason || "Игра завершена";
+    outcomeBanner.dataset.status = outcome.status;
 }
 
 function createLogRow(id) {
@@ -196,7 +198,7 @@ function trimLogFeed() {
         const removed = feedEl.lastChild;
         removed.remove();
         const entry = [...rowsById.entries()].find(([, val]) => val === removed);
-        when(entry, () => rowsById.delete(entry[0]));
+        if (entry) rowsById.delete(entry[0]);
     }
 }
 
@@ -224,11 +226,11 @@ function recordTrailAndFuel(currentState) {
         const y = ship.position[1] ?? 0;
         const list = trails.get(key) ?? [];
         const last = list[list.length - 1];
-        when(!last || last[0] !== x || last[1] !== y, () => {
+        if (!last || last[0] !== x || last[1] !== y) {
             list.push([x, y]);
-            when(list.length > 25, () => list.shift());
+            if (list.length > 25) list.shift();
             trails.set(key, list);
-        });
+        }
         const prevMax = fuelPeaks.get(key) ?? ship.fuelLevel;
         fuelPeaks.set(key, Math.max(prevMax, ship.fuelLevel, ship.fuelConsumption || 1, 1));
     }
@@ -326,7 +328,7 @@ function drawSpaceBackdrop(bounds, step, fieldBounds) {
         }, Number(y.toFixed(2))));
     }
 
-    when(fieldBounds, () => {
+    if (fieldBounds) {
         const x1 = bounds.toX(fieldBounds.minX);
         const x2 = bounds.toX(fieldBounds.maxX);
         const y1 = bounds.toY(fieldBounds.maxY);
@@ -338,7 +340,7 @@ function drawSpaceBackdrop(bounds, step, fieldBounds) {
             fill: "none", stroke: "#ff8a7a", "stroke-opacity": 0.45,
             "stroke-width": 1.5, "stroke-dasharray": "6 4"
         }));
-    });
+    }
 
     return bgGroup;
 }
@@ -346,7 +348,7 @@ function drawSpaceBackdrop(bounds, step, fieldBounds) {
 function renderField(currentState) {
     const title = field.querySelector("title");
     field.replaceChildren(title);
-    when(currentState?.ships?.length, () => renderFieldContents(currentState));
+    if (currentState?.ships?.length) renderFieldContents(currentState);
 }
 
 function renderFieldContents(currentState) {
@@ -387,16 +389,20 @@ function renderFieldContents(currentState) {
         const points = (trails.get(key) ?? [])
             .map(([px, py]) => `${bounds.toX(px).toFixed(1)},${bounds.toY(py).toFixed(1)}`)
             .join(" ");
-        when(points, () => trailGroup.append(el("polyline", {
-            points, fill: "none", stroke: isPrimary ? "#5ce0b8" : "#67d4ff",
-            "stroke-opacity": 0.4, "stroke-width": 2, "stroke-dasharray": "4 4"
-        })));
+        if (points) {
+            trailGroup.append(el("polyline", {
+                points, fill: "none", stroke: isPrimary ? "#5ce0b8" : "#67d4ff",
+                "stroke-opacity": 0.4, "stroke-width": 2, "stroke-dasharray": "4 4"
+            }));
+        }
 
-        when(alive && (vx !== 0 || vy !== 0), () => shipGroup.append(el("line", {
-            x1: sx, y1: sy, x2: tx, y2: ty,
-            stroke: "#58b4ff", "stroke-width": 1.8, "stroke-opacity": 0.85,
-            "stroke-dasharray": "4 3", "marker-end": "url(#vel-arrow)"
-        })));
+        if (alive && (vx !== 0 || vy !== 0)) {
+            shipGroup.append(el("line", {
+                x1: sx, y1: sy, x2: tx, y2: ty,
+                stroke: "#58b4ff", "stroke-width": 1.8, "stroke-opacity": 0.85,
+                "stroke-dasharray": "4 3", "marker-end": "url(#vel-arrow)"
+            }));
+        }
 
         const selectShip = () => {
             ships.value = ship.id;
@@ -414,22 +420,26 @@ function renderFieldContents(currentState) {
         });
         markerGroup.onclick = selectShip;
         markerGroup.onkeydown = event => {
-            when(event.key === "Enter" || event.key === " ", () => {
+            if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
                 selectShip();
-            });
+            }
         };
 
-        when(selected, () => markerGroup.append(el("circle", {
-            r: 24, fill: "none", stroke: shipColor, "stroke-opacity": 0.65,
-            "stroke-width": 1.5, "stroke-dasharray": "4 3"
-        })));
+        if (selected) {
+            markerGroup.append(el("circle", {
+                r: 24, fill: "none", stroke: shipColor, "stroke-opacity": 0.65,
+                "stroke-width": 1.5, "stroke-dasharray": "4 3"
+            }));
+        }
 
         const hull = el("g", { transform: `rotate(${(-deg).toFixed(1)})` });
-        when(alive && !lowFuel, () => hull.append(el("polygon", {
-            points: "-11,-4 -22,0 -11,4",
-            fill: isPrimary ? "#ffd990" : "#bae6fd", opacity: 0.9
-        })));
+        if (alive && !lowFuel) {
+            hull.append(el("polygon", {
+                points: "-11,-4 -22,0 -11,4",
+                fill: isPrimary ? "#ffd990" : "#bae6fd", opacity: 0.9
+            }));
+        }
         hull.append(el("polygon", {
             points: "18,0 -11,-10 -6,0 -11,10",
             fill: shipColor, stroke: "#070b12", "stroke-width": 1.5
@@ -446,10 +456,12 @@ function renderFieldContents(currentState) {
             x: -18, y: hpBarY, width: 36, height: 4, rx: 2,
             fill: "#101826", stroke: "#233046", "stroke-width": 0.8
         }));
-        when(hpRatio > 0, () => markerGroup.append(el("rect", {
-            x: -18, y: hpBarY, width: (36 * hpRatio).toFixed(1), height: 4, rx: 2,
-            fill: hpRatio <= 0.3 ? "#ff8a7a" : "#5ce0b8"
-        })));
+        if (hpRatio > 0) {
+            markerGroup.append(el("rect", {
+                x: -18, y: hpBarY, width: (36 * hpRatio).toFixed(1), height: 4, rx: 2,
+                fill: hpRatio <= 0.3 ? "#ff8a7a" : "#5ce0b8"
+            }));
+        }
 
         const baseLabelY = vy > 0 ? 44 : -40;
         const labelY = sy + baseLabelY > FIELD_H - 30
@@ -466,7 +478,7 @@ function renderFieldContents(currentState) {
 
     const shot = currentState.lastShot;
     const shotAge = shot ? Date.now() - Date.parse(shot.firedAt) : NaN;
-    when(shot && shot.from?.length >= 2 && shot.to?.length >= 2 && (Number.isNaN(shotAge) || shotAge < 2500), () => {
+    if (shot && shot.from?.length >= 2 && shot.to?.length >= 2 && (Number.isNaN(shotAge) || shotAge < 2500)) {
         const x1 = bounds.toX(shot.from[0]);
         const y1 = bounds.toY(shot.from[1]);
         const x2 = bounds.toX(shot.to[0]);
@@ -476,25 +488,28 @@ function renderFieldContents(currentState) {
             stroke: shot.hitShipId ? "#ff8a7a" : "#ffd166",
             "stroke-width": 2.4, "stroke-linecap": "round"
         }));
-        when(shot.hitShipId, () => shipGroup.append(el("circle", {
-            cx: x2, cy: y2, r: 12, fill: "rgba(255, 138, 122, 0.28)",
-            stroke: "#ff8a7a", "stroke-width": 1.8
-        })));
-    });
+        if (shot.hitShipId) {
+            shipGroup.append(el("circle", {
+                cx: x2, cy: y2, r: 12, fill: "rgba(255, 138, 122, 0.28)",
+                stroke: "#ff8a7a", "stroke-width": 1.8
+            }));
+        }
+    }
 
-    when(currentState.collision?.position?.length >= 2, () => {
+    if (currentState.collision?.position?.length >= 2) {
         const cx = bounds.toX(currentState.collision.position[0]);
         const cy = bounds.toY(currentState.collision.position[1]);
         shipGroup.append(el("circle", {
             cx, cy, r: 28, fill: "rgba(255, 138, 122, 0.14)", stroke: "#ff8a7a", "stroke-width": 2
         }));
-    });
+    }
 
     field.append(trailGroup, shipGroup);
 }
 
 function renderHud(currentState, ship) {
-    ship ? renderHudShip(currentState, ship) : hudEl.replaceChildren();
+    if (ship) renderHudShip(currentState, ship);
+    else hudEl.replaceChildren();
 }
 
 function renderHudShip(currentState, ship) {
@@ -531,16 +546,16 @@ function renderHudShip(currentState, ship) {
     const bar = document.createElement("progress");
     bar.max = maxFuel;
     bar.value = ship.fuelLevel;
-    when(lowFuel, () => bar.classList.add("low"));
+    if (lowFuel) bar.classList.add("low");
     const fuelVal = document.createElement("strong");
     fuelVal.textContent = burnFuel ? String(ship.fuelLevel) : `${ship.fuelLevel} (без трат)`;
     fuelWrap.append("Топливо:", " ", bar, " ", fuelVal);
-    when(lowFuel, () => {
+    if (lowFuel) {
         const warn = document.createElement("span");
         warn.className = "low-fuel-note";
         warn.textContent = "(не хватает)";
         fuelWrap.append(" ", warn);
-    });
+    }
 
     hudEl.replaceChildren(
         hpWrap,
@@ -553,13 +568,12 @@ function renderHudShip(currentState, ship) {
 
 function buildDynamicCommandControls(commands) {
     const signature = JSON.stringify(commands ?? {});
-    when(signature !== renderedCommandsSignature, () => {
-        renderedCommandsSignature = signature;
-        commandActionsEl.replaceChildren();
-        commandParamsEl.replaceChildren();
-        paramInputs.clear();
-        when(commands, () => populateCommandButtonsAndParams(commands));
-    });
+    if (signature === renderedCommandsSignature) return;
+    renderedCommandsSignature = signature;
+    commandActionsEl.replaceChildren();
+    commandParamsEl.replaceChildren();
+    paramInputs.clear();
+    if (commands) populateCommandButtonsAndParams(commands);
 }
 
 function populateCommandButtonsAndParams(commands) {
@@ -570,16 +584,18 @@ function populateCommandButtonsAndParams(commands) {
         btn.className = name === "Move" ? "primary" : (name === "Fire" ? "danger" : "secondary");
         btn.dataset.cmd = name;
         btn.textContent = commandLabel(name);
-        btn.onclick = event => when(name !== "Move", () => {
+        btn.onclick = event => {
+            if (name === "Move") return;
             event.preventDefault();
             handleCommandTrigger(name);
-        });
+        };
         commandActionsEl.append(btn);
 
         const args = commands[name]?.arguments ?? {};
         for (const [argName, spec] of Object.entries(args)) {
-            when(argName !== "objectId" && spec.type === "int" && !paramSpecs.has(argName),
-                () => paramSpecs.set(argName, spec));
+            if (argName !== "objectId" && spec.type === "int" && !paramSpecs.has(argName)) {
+                paramSpecs.set(argName, spec);
+            }
         }
     }
 
@@ -588,8 +604,8 @@ function populateCommandButtonsAndParams(commands) {
         label.className = "field-label";
         const input = document.createElement("input");
         input.type = "number";
-        when(spec.min != null, () => { input.min = String(spec.min); });
-        when(spec.max != null, () => { input.max = String(spec.max); });
+        if (spec.min != null) input.min = String(spec.min);
+        if (spec.max != null) input.max = String(spec.max);
         input.value = String(spec.default ?? (argName === "degrees" ? 45 : 1));
         label.append(PARAM_LABELS[argName] || argName, input);
         commandParamsEl.append(label);
@@ -598,7 +614,8 @@ function populateCommandButtonsAndParams(commands) {
 }
 
 function formatDslFromRules(rules) {
-    return !rules ? "" : [
+    if (!rules) return "";
+    return [
         `rule burn_fuel = ${(rules.burnFuel ?? true) ? "on" : "off"}`,
         `rule follow_heading = ${rules.followHeading ? "on" : "off"}`,
         `rule check_collisions = ${rules.checkCollisions ? "on" : "off"}`,
@@ -623,48 +640,46 @@ function setDslValidationState(valid, message, pendingCheck = false) {
 function buildRuleCommandCheckboxes(allCommands) {
     const names = Object.keys(allCommands ?? state?.commands ?? {});
     const signature = JSON.stringify(names);
-    when(signature !== renderedRuleCommandsSignature, () => {
-        renderedRuleCommandsSignature = signature;
-        ruleAllowedCommandsEl.replaceChildren();
-        for (const name of names) {
-            const label = document.createElement("label");
-            label.className = "check-option";
-            const input = document.createElement("input");
-            input.type = "checkbox";
-            input.name = "allowedCommand";
-            input.value = name;
-            input.checked = true;
-            input.onchange = syncControlsToDsl;
-            label.append(input, commandLabel(name));
-            ruleAllowedCommandsEl.append(label);
-        }
-    });
+    if (signature === renderedRuleCommandsSignature) return;
+    renderedRuleCommandsSignature = signature;
+    ruleAllowedCommandsEl.replaceChildren();
+    for (const name of names) {
+        const label = document.createElement("label");
+        label.className = "check-option";
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.name = "allowedCommand";
+        input.value = name;
+        input.checked = true;
+        input.onchange = syncControlsToDsl;
+        label.append(input, commandLabel(name));
+        ruleAllowedCommandsEl.append(label);
+    }
 }
 
 function populateDialogFromRules(rules) {
-    when(rules, () => {
-        ruleBurnFuel.checked = Boolean(rules.burnFuel ?? true);
-        ruleFollowHeading.checked = Boolean(rules.followHeading);
-        ruleCheckCollisions.checked = Boolean(rules.checkCollisions);
-        ruleHasBounds.checked = Boolean(rules.fieldBounds);
-        when(rules.fieldBounds, () => {
-            ruleMinX.value = String(rules.fieldBounds.minX);
-            ruleMaxX.value = String(rules.fieldBounds.maxX);
-            ruleMinY.value = String(rules.fieldBounds.minY);
-            ruleMaxY.value = String(rules.fieldBounds.maxY);
-        });
-        syncBoundsInputs();
-        ruleMaxStep.value = rules.maxStep != null ? String(rules.maxStep) : "15";
-        ruleCollisionDamage.value = rules.collisionDamage != null ? String(rules.collisionDamage) : "0";
-        syncCollisionDamageInput();
+    if (!rules) return;
+    ruleBurnFuel.checked = Boolean(rules.burnFuel ?? true);
+    ruleFollowHeading.checked = Boolean(rules.followHeading);
+    ruleCheckCollisions.checked = Boolean(rules.checkCollisions);
+    ruleHasBounds.checked = Boolean(rules.fieldBounds);
+    if (rules.fieldBounds) {
+        ruleMinX.value = String(rules.fieldBounds.minX);
+        ruleMaxX.value = String(rules.fieldBounds.maxX);
+        ruleMinY.value = String(rules.fieldBounds.minY);
+        ruleMaxY.value = String(rules.fieldBounds.maxY);
+    }
+    syncBoundsInputs();
+    ruleMaxStep.value = rules.maxStep != null ? String(rules.maxStep) : "15";
+    ruleCollisionDamage.value = rules.collisionDamage != null ? String(rules.collisionDamage) : "0";
+    syncCollisionDamageInput();
 
-        const allowedSet = rules.allowedCommands?.length && !rules.allowedCommands.includes("*")
-            ? new Set(rules.allowedCommands)
-            : null;
-        for (const checkbox of ruleAllowedCommandsEl.querySelectorAll('input[name="allowedCommand"]')) {
-            checkbox.checked = !allowedSet || allowedSet.has(checkbox.value);
-        }
-    });
+    const allowedSet = rules.allowedCommands?.length && !rules.allowedCommands.includes("*")
+        ? new Set(rules.allowedCommands)
+        : null;
+    for (const checkbox of ruleAllowedCommandsEl.querySelectorAll('input[name="allowedCommand"]')) {
+        checkbox.checked = !allowedSet || allowedSet.has(checkbox.value);
+    }
 }
 
 function syncBoundsInputs() {
@@ -678,7 +693,7 @@ function syncBoundsInputs() {
 function syncCollisionDamageInput() {
     const enabled = ruleCheckCollisions.checked;
     ruleCollisionDamage.disabled = !enabled;
-    when(!enabled, () => { ruleCollisionDamage.value = "0"; });
+    if (!enabled) ruleCollisionDamage.value = "0";
 }
 
 function readRulesFromDialog() {
@@ -707,12 +722,12 @@ function readRulesFromDialog() {
 }
 
 async function validateDslOnServer(dslText, { applyCanonical = false } = {}) {
-    await when(state, async () => {
-        const empty = !dslText || !dslText.trim();
-        await (empty
-            ? Promise.resolve(setDslValidationState(false, "Строка 1: DSL пуст. Задайте правила игры."))
-            : submitDslValidationRequest(dslText, applyCanonical));
-    });
+    if (!state) return;
+    if (!dslText || !dslText.trim()) {
+        setDslValidationState(false, "Строка 1: DSL пуст. Задайте правила игры.");
+        return;
+    }
+    await submitDslValidationRequest(dslText, applyCanonical);
 }
 
 async function submitDslValidationRequest(dslText, applyCanonical) {
@@ -724,30 +739,35 @@ async function submitDslValidationRequest(dslText, applyCanonical) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ dsl: dslText })
         });
-        await when(seq === dslValidationSeq, () => applyDslHttpResponse(response, seq, applyCanonical));
+        if (seq === dslValidationSeq) await applyDslHttpResponse(response, seq, applyCanonical);
     } catch {
-        when(seq === dslValidationSeq, () =>
-            setDslValidationState(false, "Нет ответа от сервера для проверки DSL."));
+        if (seq === dslValidationSeq) {
+            setDslValidationState(false, "Нет ответа от сервера для проверки DSL.");
+        }
     }
 }
 
 async function applyDslHttpResponse(response, seq, applyCanonical) {
-    await (response.ok
-        ? applyDslJsonResult(await response.json(), seq, applyCanonical)
-        : Promise.resolve(setDslValidationState(false, response.status === 404
+    if (!response.ok) {
+        const message = response.status === 404
             ? "Сервер работает на старой сборке (нет /rules/validate). Перезапусти SpaceBattle.Server."
-            : `Сервер отклонил проверку DSL (HTTP ${response.status}).`)));
+            : `Сервер отклонил проверку DSL (HTTP ${response.status}).`;
+        setDslValidationState(false, message);
+        return;
+    }
+    applyDslJsonResult(await response.json(), seq, applyCanonical);
 }
 
 function applyDslJsonResult(result, seq, applyCanonical) {
-    when(seq === dslValidationSeq, () => {
-        const summary = (result.errors || []).map(err => `Строка ${err.line}: ${err.message}`).join(" | ");
-        result.valid
-            ? (when(result.rules, () => populateDialogFromRules(result.rules)),
-                when(applyCanonical && result.canonicalDsl, () => { ruleDslInput.value = result.canonicalDsl; }),
-                setDslValidationState(true, "DSL проверен сервером — можно начинать игру"))
-            : setDslValidationState(false, summary || "Некорректный DSL правил.");
-    });
+    if (seq !== dslValidationSeq) return;
+    const summary = (result.errors || []).map(err => `Строка ${err.line}: ${err.message}`).join(" | ");
+    if (!result.valid) {
+        setDslValidationState(false, summary || "Некорректный DSL правил.");
+        return;
+    }
+    if (result.rules) populateDialogFromRules(result.rules);
+    if (applyCanonical && result.canonicalDsl) ruleDslInput.value = result.canonicalDsl;
+    setDslValidationState(true, "DSL проверен сервером — можно начинать игру");
 }
 
 function syncControlsToDsl() {
@@ -763,12 +783,11 @@ function buildCommandArguments(commandName) {
     const args = { objectId: ships.value };
     const specMap = state?.commands?.[commandName]?.arguments ?? {};
     for (const [argName, spec] of Object.entries(specMap)) {
-        when(argName !== "objectId" && spec.type === "int", () => {
-            const input = paramInputs.get(argName);
-            const parsed = input ? Number.parseInt(input.value, 10) : NaN;
-            const resolved = !Number.isNaN(parsed) ? parsed : spec.default;
-            when(resolved != null, () => { args[argName] = resolved; });
-        });
+        if (argName === "objectId" || spec.type !== "int") continue;
+        const input = paramInputs.get(argName);
+        const parsed = input ? Number.parseInt(input.value, 10) : NaN;
+        const resolved = !Number.isNaN(parsed) ? parsed : spec.default;
+        if (resolved != null) args[argName] = resolved;
     }
     return args;
 }
@@ -784,7 +803,7 @@ function formatStepSummary(step) {
 function renderProgramQueue(enabled) {
     const isProgrammed = state?.mode?.name === "programmed";
     programPanel.hidden = !isProgrammed;
-    when(isProgrammed, () => renderProgramQueueItems(enabled));
+    if (isProgrammed) renderProgramQueueItems(enabled);
 }
 
 function renderProgramQueueItems(enabled) {
@@ -851,8 +870,8 @@ function render() {
     owner.hidden = !remote;
     owner.textContent = remote ? `Игра на ${state.serverId} · через ${connectedServer}` : "";
     migration.hidden = !admin || !target.value || Boolean(remote);
-    when(!transferring, () => { transfer.textContent = resolving ? "Сверить перенос" : "Перенести игру"; });
-    when(state?.exportTarget, () => { target.value = state.exportTarget; });
+    if (!transferring) transfer.textContent = resolving ? "Сверить перенос" : "Перенести игру";
+    if (state?.exportTarget) target.value = state.exportTarget;
     const canTransfer = !finished && !state?.mode?.programRunning && channel && ship && state.accepting && state.gameId === games.value;
     transfer.disabled = !admin || transferring || (!resolving && (!canTransfer || !target.value || pending.size > 0));
     games.disabled = transferring;
@@ -860,14 +879,15 @@ function render() {
     modeButton.disabled = !admin || !state || transferring || resolving;
     exitButton.disabled = modeButton.disabled || finished;
 
-    canPlay ? renderProgramQueue(enabled) : (programPanel.hidden = true);
+    if (canPlay) renderProgramQueue(enabled);
+    else programPanel.hidden = true;
     renderField(state);
     renderHud(state, ship);
 
-    when(admin && !initialDialogShown && state?.rules && !$("#role-dialog").open, () => {
+    if (admin && !initialDialogShown && state?.rules && !$("#role-dialog").open) {
         initialDialogShown = true;
-        when(!finished, openSetupDialog);
-    });
+        if (!finished) openSetupDialog();
+    }
 }
 
 function openSetupDialog() {
@@ -879,19 +899,21 @@ function openSetupDialog() {
     const currentOpp = state?.mode?.opponent || "bot";
     const modeInput = modeForm.querySelector(`input[name="mode"][value="${currentMode}"]`);
     const oppInput = modeForm.querySelector(`input[name="opponent"][value="${currentOpp}"]`);
-    when(modeInput, () => { modeInput.checked = true; });
-    when(oppInput, () => { oppInput.checked = true; });
+    if (modeInput) modeInput.checked = true;
+    if (oppInput) oppInput.checked = true;
     modeDialog.showModal();
     validateDslOnServer(ruleDslInput.value);
 }
 
 function handleCommandTrigger(commandName) {
-    when(state && !moveDisabled(commandName), () => {
-        const args = buildCommandArguments(commandName);
-        state.mode?.name === "programmed"
-            ? (programmedQueue.push({ command: commandName, arguments: args }), render())
-            : sendCommand(commandName, args);
-    });
+    if (!state || moveDisabled(commandName)) return;
+    const args = buildCommandArguments(commandName);
+    if (state.mode?.name === "programmed") {
+        programmedQueue.push({ command: commandName, arguments: args });
+        render();
+        return;
+    }
+    sendCommand(commandName, args);
 }
 
 function moveDisabled(commandName) {
@@ -937,16 +959,15 @@ function connect() {
 }
 
 function options(select, ids) {
-    when(JSON.stringify([...select.options].map(o => o.value)) !== JSON.stringify(ids), () => {
-        const previous = select.value;
-        select.replaceChildren(...ids.map(id => new Option(id, id)));
-        when(ids.includes(previous), () => { select.value = previous; });
-    });
+    if (JSON.stringify([...select.options].map(o => o.value)) === JSON.stringify(ids)) return;
+    const previous = select.value;
+    select.replaceChildren(...ids.map(id => new Option(id, id)));
+    if (ids.includes(previous)) select.value = previous;
 }
 
 async function get(path) {
     const response = await fetch(path, { cache: "no-store", signal: AbortSignal.timeout(4000) });
-    when(!response.ok, () => { throw new Error(String(response.status)); });
+    if (!response.ok) throw new Error(String(response.status));
     return response.json();
 }
 
@@ -962,15 +983,20 @@ async function refresh() {
         const incoming = knownGames && local.find(id => !knownGames.has(id));
         knownGames = new Set(local);
         options(games, ids);
-        when(incoming && !transferring, () => {
-            when(!state || state.gameId === incoming, () => { games.value = incoming; });
+        if (incoming && !transferring) {
+            if (!state || state.gameId === incoming) games.value = incoming;
             upsertLog(`incoming:${incoming}`, `Игра ${incoming} прибыла на ${load.serverId}`, "good");
-        });
-        when(requestedGame && list.some(g => g.gameId === requestedGame), () => {
+        }
+        if (requestedGame && list.some(g => g.gameId === requestedGame)) {
             games.value = requestedGame;
             requestedGame = null;
-        });
-        await (games.value ? refreshSelectedGame() : Promise.resolve((state = null, options(ships, []))));
+        }
+        if (games.value) {
+            await refreshSelectedGame();
+        } else {
+            state = null;
+            options(ships, []);
+        }
         httpOk = true;
     } catch {
         state = null;
@@ -984,69 +1010,71 @@ async function refresh() {
 
 async function refreshSelectedGame() {
     const game = await get("/games/" + encodeURIComponent(games.value) + "/state");
-    when(game.gameId === games.value, () => {
-        state = game;
-        recordTrailAndFuel(state);
-        options(ships, game.ships.map(s => s.id));
-    });
+    if (game.gameId !== games.value) return;
+    state = game;
+    recordTrailAndFuel(state);
+    options(ships, game.ships.map(s => s.id));
 }
 
 async function sendCommand(command, argsOverride = null) {
-    await when(state && !moveDisabled(command), async () => {
-        // LAN clients over plain HTTP may lack randomUUID. The server accepts opaque IDs.
-        const commandId = crypto.randomUUID?.() ??
-            Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
-        const { gameId, generation } = state;
-        const label = commandLabel(command);
-        const args = argsOverride || buildCommandArguments(command);
-        pending.set(commandId, command);
-        render();
-        try {
-            const response = await submitAction("/commands", {
-                method: "POST", headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ gameId, generation, commandId, resultChannelId: channel,
-                    command, arguments: args })
-            });
-            const result = await response.json();
-            !result.accepted
-                ? (pending.delete(commandId), upsertLog(commandId, `${label} · ${result.reason || "отклонено"}`, "bad"))
-                : when(pending.has(commandId), () => upsertLog(commandId, `${label} · отправлено`, ""));
-        } catch {
+    if (!state || moveDisabled(command)) return;
+    // LAN clients over plain HTTP may lack randomUUID. The server accepts opaque IDs.
+    const commandId = crypto.randomUUID?.() ??
+        Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+    const { gameId, generation } = state;
+    const label = commandLabel(command);
+    const args = argsOverride || buildCommandArguments(command);
+    pending.set(commandId, command);
+    render();
+    try {
+        const response = await submitAction("/commands", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ gameId, generation, commandId, resultChannelId: channel,
+                command, arguments: args })
+        });
+        const result = await response.json();
+        if (!result.accepted) {
             pending.delete(commandId);
-            upsertLog(commandId, `${label} · нет ответа`, "bad");
-        } finally {
-            render();
+            upsertLog(commandId, `${label} · ${result.reason || "отклонено"}`, "bad");
+        } else if (pending.has(commandId)) {
+            upsertLog(commandId, `${label} · отправлено`, "");
         }
-    });
+    } catch {
+        pending.delete(commandId);
+        upsertLog(commandId, `${label} · нет ответа`, "bad");
+    } finally {
+        render();
+    }
 }
 
 async function runProgram() {
-    await when(state && programmedQueue.length > 0, async () => {
-        const { gameId, generation } = state;
-        const steps = programmedQueue.map(step => ({ command: step.command, arguments: step.arguments }));
-        try {
-            const response = await submitAction(`/games/${encodeURIComponent(gameId)}/program`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ generation, steps, resultChannelId: channel })
-            });
-            const result = await response.json();
-            !result.accepted
-                ? upsertLog(`prog-err:${Date.now()}`, result.reason || "Ошибка запуска программы", "bad")
-                : acceptProgramSteps(result.commandIds || [], steps);
-        } catch {
-            upsertLog(`prog-err:${Date.now()}`, "Не удалось отправить программу", "bad");
+    if (!state || programmedQueue.length === 0) return;
+    const { gameId, generation } = state;
+    const steps = programmedQueue.map(step => ({ command: step.command, arguments: step.arguments }));
+    try {
+        const response = await submitAction(`/games/${encodeURIComponent(gameId)}/program`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ generation, steps, resultChannelId: channel })
+        });
+        const result = await response.json();
+        if (!result.accepted) {
+            upsertLog(`prog-err:${Date.now()}`, result.reason || "Ошибка запуска программы", "bad");
+        } else {
+            acceptProgramSteps(result.commandIds || [], steps);
         }
-    });
+    } catch {
+        upsertLog(`prog-err:${Date.now()}`, "Не удалось отправить программу", "bad");
+    }
 }
 
 function acceptProgramSteps(commandIds, steps) {
     commandIds.forEach((id, idx) => {
         // A fast first step can arrive over WebSocket before the HTTP admission.
-        when(!rowsById.has(id), () => {
+        if (!rowsById.has(id)) {
             pending.set(id, steps[idx].command);
             upsertLog(id, `${commandLabel(steps[idx].command)} · в программе`, "");
-        });
+        }
     });
     programmedQueue.length = 0;
     render();
@@ -1063,7 +1091,9 @@ async function executeStartGame(mode, opponent, rules, rulesDsl) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ mode, opponent, rules, rulesDsl })
         });
-        return await (response.ok ? applyStartedGame(await response.json(), rules, rulesDsl) : failStartGame(response));
+        return response.ok
+            ? await applyStartedGame(await response.json(), rules, rulesDsl)
+            : await failStartGame(response);
     } catch {
         upsertLog(`start-err:${Date.now()}`, "Сервер не ответил при запуске игры", "bad");
         return false;
@@ -1080,13 +1110,13 @@ async function failStartGame(response) {
 
 function applyStartedGame(nextMode, rules, rulesDsl) {
     for (const key of [...trails.keys()]) {
-        when(key.includes(`:${state.gameId}:`), () => trails.delete(key));
+        if (key.includes(`:${state.gameId}:`)) trails.delete(key);
     }
     programmedQueue.length = 0;
     renderedCommandsSignature = "";
     state.mode = nextMode;
-    when(rules, () => { state.rules = rules; });
-    when(rulesDsl, () => { state.rulesDsl = rulesDsl; });
+    if (rules) state.rules = rules;
+    if (rulesDsl) state.rulesDsl = rulesDsl;
     state.outcome = null;
     state.collision = null;
     const modeTitle = nextMode.name === "programmed" ? "Запланированные ходы" : "Реал-тайм";
@@ -1097,20 +1127,18 @@ function applyStartedGame(nextMode, rules, rulesDsl) {
 }
 
 async function exitGame() {
-    await when(state, async () => {
-        try {
-            const response = await submitAction(`/games/${encodeURIComponent(state.gameId)}/exit`, { method: "POST" });
-            await when(response.ok, async () => {
-                state.outcome = await response.json();
-                state.mode = { name: "finished", opponent: "manual", programRunning: false };
-                programmedQueue.length = 0;
-                upsertLog(`exit:${Date.now()}`, "Выход из игры", "bad");
-                render();
-            });
-        } catch {
-            upsertLog(`exit-err:${Date.now()}`, "Не удалось выйти из игры", "bad");
-        }
-    });
+    if (!state) return;
+    try {
+        const response = await submitAction(`/games/${encodeURIComponent(state.gameId)}/exit`, { method: "POST" });
+        if (!response.ok) return;
+        state.outcome = await response.json();
+        state.mode = { name: "finished", opponent: "manual", programRunning: false };
+        programmedQueue.length = 0;
+        upsertLog(`exit:${Date.now()}`, "Выход из игры", "bad");
+        render();
+    } catch {
+        upsertLog(`exit-err:${Date.now()}`, "Не удалось выйти из игры", "bad");
+    }
 }
 
 games.onchange = () => {
@@ -1124,7 +1152,7 @@ ships.onchange = render;
 
 $("#command-form").onsubmit = event => {
     event.preventDefault();
-    when(state?.commands?.Move, () => handleCommandTrigger("Move"));
+    if (state?.commands?.Move) handleCommandTrigger("Move");
 };
 
 modeButton.onclick = openSetupDialog;
@@ -1136,10 +1164,12 @@ for (const control of [ruleBurnFuel, ruleFollowHeading, ruleCheckCollisions, rul
 }
 ruleDslInput.oninput = () => {
     clearTimeout(dslValidationTimer);
-    ruleDslInput.value.trim()
-        ? (setDslValidationState(false, "Проверка DSL...", true),
-            dslValidationTimer = setTimeout(() => validateDslOnServer(ruleDslInput.value), 180))
-        : setDslValidationState(false, "Строка 1: DSL пуст. Задайте правила игры.");
+    if (!ruleDslInput.value.trim()) {
+        setDslValidationState(false, "Строка 1: DSL пуст. Задайте правила игры.");
+        return;
+    }
+    setDslValidationState(false, "Проверка DSL...", true);
+    dslValidationTimer = setTimeout(() => validateDslOnServer(ruleDslInput.value), 180);
 };
 dslFormatBtn.onclick = () => validateDslOnServer(ruleDslInput.value, { applyCanonical: true });
 for (const btn of dslPresetButtons) {
@@ -1170,10 +1200,9 @@ for (const btn of dslPresetButtons) {
             })
         };
         const chosen = presets[btn.dataset.dslPreset];
-        when(chosen, () => {
-            ruleDslInput.value = chosen;
-            validateDslOnServer(chosen);
-        });
+        if (!chosen) return;
+        ruleDslInput.value = chosen;
+        validateDslOnServer(chosen);
     };
 }
 resetRulesBtn.onclick = () => {
@@ -1185,13 +1214,12 @@ modeCancelBtn.onclick = () => modeDialog.close();
 
 modeForm.onsubmit = async event => {
     event.preventDefault();
-    await when(dslIsValid && !dslPending, async () => {
-        const formData = new FormData(modeForm);
-        const mode = String(formData.get("mode") || "realtime");
-        const opponent = String(formData.get("opponent") || "bot");
-        const started = await startGame(mode, opponent, null, ruleDslInput.value);
-        when(started, () => modeDialog.close());
-    });
+    if (!dslIsValid || dslPending) return;
+    const formData = new FormData(modeForm);
+    const mode = String(formData.get("mode") || "realtime");
+    const opponent = String(formData.get("opponent") || "bot");
+    const started = await startGame(mode, opponent, null, ruleDslInput.value);
+    if (started) modeDialog.close();
 };
 
 runProgramBtn.onclick = runProgram;
@@ -1202,12 +1230,11 @@ clearProgramBtn.onclick = () => {
 
 async function loadPeers() {
     const response = await fetch("/monitor/peers");
-    await when(response.status !== 404, async () => {
-        when(!response.ok, () => { throw new Error(); });
-        peers = await response.json();
-        options(target, Object.keys(peers));
-        render();
-    });
+    if (response.status === 404) return;
+    if (!response.ok) throw new Error();
+    peers = await response.json();
+    options(target, Object.keys(peers));
+    render();
 }
 
 async function resolveTransferErrorReason(response) {
@@ -1218,7 +1245,9 @@ async function resolveTransferErrorReason(response) {
             : `Перенос не подтверждён (HTTP ${response.status})`;
 }
 
-transfer.onclick = () => when(!transfer.disabled, executeTransferClick);
+transfer.onclick = () => {
+    if (!transfer.disabled) executeTransferClick();
+};
 
 async function executeTransferClick() {
     const gameId = games.value;
@@ -1233,9 +1262,11 @@ async function executeTransferClick() {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ gameId, targetServerId })
         });
-        await (response.ok
-            ? applyTransferResult(await response.json(), gameId)
-            : Promise.resolve(upsertLog(`transfer:${gameId}`, await resolveTransferErrorReason(response), "bad")));
+        if (response.ok) {
+            applyTransferResult(await response.json(), gameId);
+        } else {
+            upsertLog(`transfer:${gameId}`, await resolveTransferErrorReason(response), "bad");
+        }
     } catch {
         upsertLog(`transfer:${gameId}`, "Ответ о переносе не получен", "bad");
     } finally {
@@ -1246,11 +1277,16 @@ async function executeTransferClick() {
 }
 
 function applyTransferResult(result, gameId) {
-    result.status !== "Completed"
-        ? upsertLog(result.operationId || `transfer:${gameId}`,
-            result.status === "Rejected" ? "Игра осталась на этом сервере" : "Проверьте связь и нажмите «Сверить перенос»", "bad")
-        : (upsertLog(`transfer:${gameId}`, `Игра ${gameId} перенесена на ${result.targetServerId}`, "good"),
-            when(state?.gameId === gameId, () => { state = null; }));
+    if (result.status !== "Completed") {
+        upsertLog(
+            result.operationId || `transfer:${gameId}`,
+            result.status === "Rejected" ? "Игра осталась на этом сервере" : "Проверьте связь и нажмите «Сверить перенос»",
+            "bad"
+        );
+        return;
+    }
+    upsertLog(`transfer:${gameId}`, `Игра ${gameId} перенесена на ${result.targetServerId}`, "good");
+    if (state?.gameId === gameId) state = null;
 }
 
 const KEY_COMMANDS = {
@@ -1268,10 +1304,9 @@ document.addEventListener("keydown", event => {
     const tag = event.target?.tagName;
     const targetBlocked = tag === "SELECT" || tag === "INPUT" || tag === "TEXTAREA" || tag === "BUTTON" || Boolean(event.target?.closest?.(".ship-hit"));
     const mappedCommand = KEY_COMMANDS[event.code];
-    when(!dialogBlocked && !modifierBlocked && !targetBlocked && mappedCommand, () => {
-        event.preventDefault();
-        when(state?.commands?.[mappedCommand], () => handleCommandTrigger(mappedCommand));
-    });
+    if (dialogBlocked || modifierBlocked || targetBlocked || !mappedCommand) return;
+    event.preventDefault();
+    if (state?.commands?.[mappedCommand]) handleCommandTrigger(mappedCommand);
 });
 
 const roleDialog = $("#role-dialog");
@@ -1290,24 +1325,29 @@ $("#access-form").onsubmit = async event => {
     try {
         const code = $("#access-code").value.trim();
         const nextRole = await lookupRole(code);
-        when(roleDialog.open, () => {
-            nextRole !== "observer"
-                ? (roleDialog.close(), setAccess(nextRole, code))
-                : (error.textContent = "Проверьте код для этого сервера", showError = true);
-        });
+        if (roleDialog.open) {
+            if (nextRole !== "observer") {
+                roleDialog.close();
+                setAccess(nextRole, code);
+            } else {
+                error.textContent = "Проверьте код для этого сервера";
+                showError = true;
+            }
+        }
     } catch {
         error.textContent = "Не удалось проверить код. Проверьте соединение.";
         showError = true;
     }
-    when(showError, () => { error.hidden = false; });
+    if (showError) error.hidden = false;
 };
 const savedCode = sessionStorage.getItem("gameCode");
-when(savedCode, () => {
+if (savedCode) {
     lookupRole(savedCode).then(savedRole => {
-        when(sessionStorage.getItem("gameCode") === savedCode,
-            () => setAccess(savedRole, savedRole === "observer" ? "" : savedCode));
+        if (sessionStorage.getItem("gameCode") === savedCode) {
+            setAccess(savedRole, savedRole === "observer" ? "" : savedCode);
+        }
     }).catch(() => upsertLog("role", "Не удалось восстановить роль", "bad"));
-});
+}
 loadPeers().catch(() => upsertLog("peers", "Не удалось загрузить список серверов", "bad"));
 connect();
 refresh();

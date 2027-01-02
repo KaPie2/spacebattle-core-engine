@@ -12,7 +12,8 @@ public sealed class Angle : IEquatable<Angle>
     public Angle(int[] degrees)
     {
         ArgumentNullException.ThrowIfNull(degrees);
-        Guard.Require(degrees.Length == 2, () => new ArgumentException("Expected [steps, stepsPerTurn].", nameof(degrees)));
+        if (degrees.Length != 2)
+            throw new ArgumentException("Expected [steps, stepsPerTurn].", nameof(degrees));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(degrees[1], nameof(degrees));
 
         Denominator = degrees[1];
@@ -25,7 +26,8 @@ public sealed class Angle : IEquatable<Angle>
     {
         ArgumentNullException.ThrowIfNull(a);
         ArgumentNullException.ThrowIfNull(b);
-        Guard.Require(a.Denominator == b.Denominator, () => new ArgumentException("angles not compatible"));
+        if (a.Denominator != b.Denominator)
+            throw new ArgumentException("angles not compatible");
 
         var steps = (int)(((long)a.Degrees + b.Degrees) % a.Denominator);
         return new Angle([steps, a.Denominator]);

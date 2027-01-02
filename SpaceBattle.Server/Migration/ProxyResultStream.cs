@@ -1,5 +1,4 @@
 using System.Text.Json;
-using SpaceBattle.Lib;
 using SpaceBattle.Lib.Server;
 
 namespace SpaceBattle.Server;
@@ -29,17 +28,18 @@ internal sealed class ProxyResultStream(ProxySubmission request, ResultChannelRe
         ResultChannel? channel = null;
         try
         {
-            Guard.Reject(string.IsNullOrWhiteSpace(request.GameId),
-                () => new InvalidOperationException(SubmissionReasons.InvalidArguments));
-            channel = request.ReportResults
-                ? (channels?.Open() ?? throw new InvalidOperationException(SubmissionReasons.ResultChannelUnavailable))
-                : null;
+            if (string.IsNullOrWhiteSpace(request.GameId))
+            {
+                await WriteAsync(new GameProgramResponseDto(false, SubmissionReasons.InvalidArguments));
+                return;
+            }
+            if (request.ReportResults)
+                channel = channels?.Open() ?? throw new InvalidOperationException(SubmissionReasons.ResultChannelUnavailable);
 
             var admission = submit(channel?.Id);
             await WriteAsync(admission);
-            await (admission.Accepted && channel is not null
-                ? StreamResultsAsync(channel, admission.CommandIds!, WriteAsync, lifetime.Token)
-                : Task.CompletedTask);
+            if (!admission.Accepted || channel is null) return;
+            await StreamResultsAsync(channel, admission.CommandIds!, WriteAsync, lifetime.Token);
         }
         catch (System.Threading.Channels.ChannelClosedException) { }
         catch (InvalidOperationException error)
@@ -47,7 +47,7 @@ internal sealed class ProxyResultStream(ProxySubmission request, ResultChannelRe
             await WriteAsync(new GameProgramResponseDto(false, error.Message));
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
-        finally { Guard.When(channel is not null, () => channels!.Finish(channel!)); }
+        finally { if (channel is not null) channels!.Finish(channel); }
     }
 
     private static async Task StreamResultsAsync(

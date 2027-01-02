@@ -41,13 +41,11 @@ public sealed partial class GameServerRuntime
             {
                 var current = (WorkerHost)_supervisor.GetWorker(_workers[index].WorkerId);
                 var existing = _workers[index];
-                Guard.When(!ReferenceEquals(current, existing), () =>
-                {
-                    foreach (var route in _routes.Values.Where(route => route.Owner == existing))
-                        route.Rebind(current);
-                    _workers[index] = current;
-                    Interlocked.Increment(ref _replacements);
-                });
+                if (ReferenceEquals(current, existing)) continue;
+                foreach (var route in _routes.Values.Where(route => route.Owner == existing))
+                    route.Rebind(current);
+                _workers[index] = current;
+                Interlocked.Increment(ref _replacements);
             }
         }
     }
@@ -77,10 +75,10 @@ public sealed partial class GameServerRuntime
         // Before the replacement starts, refill its inbox from the proxy ledger. Never charge twice.
         public bool TryEnqueue(GameCommandMessage message)
         {
-            var canEnqueue = Phase == LifecyclePhase.Created && Pending < Capacity &&
-                Dispatcher.TryEnqueue(_runtime._routes[message.GameId].Track(message));
-            Guard.When(canEnqueue, () => Charge(1));
-            return canEnqueue;
+            if (Phase != LifecyclePhase.Created || Pending >= Capacity ||
+                !Dispatcher.TryEnqueue(_runtime._routes[message.GameId].Track(message))) return false;
+            Charge(1);
+            return true;
         }
 
         public IReadOnlyList<GameCommandMessage> DrainPendingCommands() =>
@@ -99,13 +97,13 @@ public sealed partial class GameServerRuntime
             IReadOnlyList<GameCommandMessage> pendingCommands)
         {
             var previous = runtime._workers.Single(worker => worker.Id == workerId);
-            Guard.Reject(previous.Generation >= runtime._maxWorkerReplacements,
-                () => new InvalidOperationException("Worker recovery limit reached."));
+            if (previous.Generation >= runtime._maxWorkerReplacements)
+                throw new InvalidOperationException("Worker recovery limit reached.");
             var next = runtime._createHost(workerId, assignedGames, previous.Generation + 1);
             try
             {
                 foreach (var message in pendingCommands)
-                    Guard.Require(next.TryEnqueue(message), () => new InvalidOperationException("Recovery backlog exceeds capacity."));
+                    if (!next.TryEnqueue(message)) throw new InvalidOperationException("Recovery backlog exceeds capacity.");
                 return next;
             }
             catch

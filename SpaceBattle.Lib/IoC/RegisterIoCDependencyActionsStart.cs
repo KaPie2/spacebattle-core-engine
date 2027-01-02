@@ -24,7 +24,8 @@ public class RegisterIoCDependencyActionsStart : ICommand
 
                 var named = order.TryGetValue("actionId", out var value);
                 var id = value as string;
-                Guard.Reject(named && string.IsNullOrWhiteSpace(id), () => new ArgumentException("Expected a non-empty actionId."));
+                if (named && string.IsNullOrWhiteSpace(id))
+                    throw new ArgumentException("Expected a non-empty actionId.");
                 var receiver = Ioc.Resolve<ICommandReceiver>("Game.CommandReceiver");
                 var command = Ioc.Resolve<ICommand>($"Commands.{operation}", obj);
                 var action = new ContinuousAction(id, active);

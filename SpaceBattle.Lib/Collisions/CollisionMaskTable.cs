@@ -13,10 +13,11 @@ public sealed class ShapeMask
 
     public ShapeMask(string name, IEnumerable<(int X, int Y)> cells)
     {
-        Guard.Reject(string.IsNullOrWhiteSpace(name), () => new ArgumentException("Имя формы не может быть пустым.", nameof(name)));
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentNullException.ThrowIfNull(cells);
         var list = cells.Distinct().ToArray();
-        Guard.Require(list.Length > 0, () => new ArgumentException("Форма должна содержать хотя бы одну ячейку.", nameof(cells)));
+        if (list.Length == 0)
+            throw new ArgumentException("Форма должна содержать хотя бы одну ячейку.", nameof(cells));
 
         Name = name;
         Cells = Array.AsReadOnly(list);
@@ -43,22 +44,23 @@ public sealed class CollisionMaskTable
         ArgumentOutOfRangeException.ThrowIfNegative(maxOffset);
 
         var shapeList = shapes.ToArray();
-        Guard.Require(shapeList.Length > 0, () => new ArgumentException("Необходимо задать хотя бы одну форму.", nameof(shapes)));
+        if (shapeList.Length == 0)
+            throw new ArgumentException("Необходимо задать хотя бы одну форму.", nameof(shapes));
 
         _shapeCount = shapeList.Length;
         _angleSteps = angleSteps;
         _maxOffset = maxOffset;
         // Bound the dense table to 4096² boolean entries before allocating any masks.
-        Guard.Reject(
-            (Int128)_shapeCount * angleSteps * (2L * maxOffset + 1) > 4096,
-            () => new ArgumentOutOfRangeException(nameof(shapes), "Collision table exceeds 16 Mi entries."));
+        if ((Int128)_shapeCount * angleSteps * (2L * maxOffset + 1) > 4096)
+            throw new ArgumentOutOfRangeException(nameof(shapes), "Collision table exceeds 16 Mi entries.");
         _offsetSpan = (maxOffset * 2) + 1;
 
         var rotated = new HashSet<(int X, int Y)>[_shapeCount, _angleSteps];
         for (int s = 0; s < _shapeCount; s++)
         {
             var shape = shapeList[s] ?? throw new ArgumentNullException(nameof(shapes));
-            Guard.Require(_shapeIds.TryAdd(shape.Name, s), () => new ArgumentException($"Форма '{shape.Name}' уже зарегистрирована.", nameof(shapes)));
+            if (!_shapeIds.TryAdd(shape.Name, s))
+                throw new ArgumentException($"Форма '{shape.Name}' уже зарегистрирована.", nameof(shapes));
 
             for (int a = 0; a < _angleSteps; a++)
             {
@@ -80,20 +82,18 @@ public sealed class CollisionMaskTable
 
         foreach (var (s1, a1, s2, a2, dx, dy) in pairs)
         {
-            Guard.Reject(
-                Math.Abs(dx) > maxOffset || Math.Abs(dy) > maxOffset,
-                () => new ArgumentOutOfRangeException(nameof(maxOffset), "Offset range truncates the rotated masks."));
+            if (Math.Abs(dx) > maxOffset || Math.Abs(dy) > maxOffset)
+                throw new ArgumentOutOfRangeException(nameof(maxOffset), "Offset range truncates the rotated masks.");
             _table[GetIndex(s1, a1, s2, a2, (int)dx, (int)dy)] = true;
         }
     }
 
     public int GetShapeId(string shapeName)
     {
-        Guard.Require(
-            !string.IsNullOrWhiteSpace(shapeName) && _shapeIds.TryGetValue(shapeName, out var id),
-            () => new KeyNotFoundException($"Форма '{shapeName}' не зарегистрирована в таблице коллизий."));
+        if (string.IsNullOrWhiteSpace(shapeName) || !_shapeIds.TryGetValue(shapeName, out var id))
+            throw new KeyNotFoundException($"Форма '{shapeName}' не зарегистрирована в таблице коллизий.");
 
-        return _shapeIds[shapeName];
+        return id;
     }
 
     public int NormalizeAngleIndex(Angle angle)
@@ -114,10 +114,9 @@ public sealed class CollisionMaskTable
 
     public bool Intersects(int shapeId1, int angleIndex1, int shapeId2, int angleIndex2, int dx, int dy)
     {
-        Guard.Reject(
-            (uint)shapeId1 >= (uint)_shapeCount || (uint)shapeId2 >= (uint)_shapeCount ||
-            (uint)angleIndex1 >= (uint)_angleSteps || (uint)angleIndex2 >= (uint)_angleSteps,
-            () => new ArgumentOutOfRangeException(nameof(shapeId1), "Индекс формы или угла вне диапазона таблицы."));
+        if ((uint)shapeId1 >= (uint)_shapeCount || (uint)shapeId2 >= (uint)_shapeCount ||
+            (uint)angleIndex1 >= (uint)_angleSteps || (uint)angleIndex2 >= (uint)_angleSteps)
+            throw new ArgumentOutOfRangeException(nameof(shapeId1), "Индекс формы или угла вне диапазона таблицы.");
 
         bool withinBounds = dx >= -_maxOffset && dx <= _maxOffset && dy >= -_maxOffset && dy <= _maxOffset;
         return withinBounds && _table[GetIndex(shapeId1, angleIndex1, shapeId2, angleIndex2, dx, dy)];

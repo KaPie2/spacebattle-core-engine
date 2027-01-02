@@ -1,6 +1,5 @@
 using System.Security.Cryptography;
 using System.Text;
-using SpaceBattle.Lib;
 using SpaceBattle.Lib.Server;
 
 namespace SpaceBattle.Server;
@@ -9,12 +8,23 @@ public sealed record WorkerTransferRequest(string TargetWorkerId);
 
 internal sealed class WorkerEndpoints
 {
+    private static readonly IReadOnlyDictionary<TransferResult, int> StatusByTransfer =
+        new Dictionary<TransferResult, int>
+        {
+            [TransferResult.Transferred] = StatusCodes.Status200OK,
+            [TransferResult.AlreadyAssigned] = StatusCodes.Status200OK,
+            [TransferResult.UnknownGame] = StatusCodes.Status404NotFound,
+            [TransferResult.UnknownWorker] = StatusCodes.Status404NotFound,
+            [TransferResult.InProgress] = StatusCodes.Status409Conflict,
+            [TransferResult.TargetFull] = StatusCodes.Status429TooManyRequests
+        };
+
     private readonly byte[] _expected;
 
     internal WorkerEndpoints(string key)
     {
-        Guard.Reject(string.IsNullOrWhiteSpace(key) || key.Length < 32,
-            () => new ArgumentException("WorkerControl:Key requires at least 32 characters."));
+        if (string.IsNullOrWhiteSpace(key) || key.Length < 32)
+            throw new ArgumentException("WorkerControl:Key requires at least 32 characters.");
         _expected = SHA256.HashData(Encoding.UTF8.GetBytes(key));
     }
 
@@ -25,32 +35,17 @@ internal sealed class WorkerEndpoints
         {
             var provided = context.HttpContext.Request.Headers["X-Worker-Key"].ToString();
             var hash = SHA256.HashData(Encoding.UTF8.GetBytes(provided));
-            return CryptographicOperations.FixedTimeEquals(_expected, hash)
-                ? await next(context)
-                : Results.Unauthorized();
+            if (!CryptographicOperations.FixedTimeEquals(_expected, hash)) return Results.Unauthorized();
+            return await next(context);
         });
         group.MapGet("/workers", () => Results.Ok(transfers.Workers()));
-        group.MapPost("/games/{gameId}/transfer-worker", async Task<IResult> (string gameId, WorkerTransferRequest request,
+        group.MapPost("/games/{gameId}/transfer-worker", async (string gameId, WorkerTransferRequest request,
             CancellationToken aborted) =>
         {
-            return string.IsNullOrWhiteSpace(request.TargetWorkerId)
-                ? Results.BadRequest()
-                : await TransferAndBuildResultAsync(transfers, gameId, request.TargetWorkerId, aborted);
+            if (string.IsNullOrWhiteSpace(request.TargetWorkerId)) return Results.BadRequest();
+            var result = await transfers.TransferAsync(gameId, request.TargetWorkerId).WaitAsync(aborted);
+            var status = StatusByTransfer.GetValueOrDefault(result, StatusCodes.Status503ServiceUnavailable);
+            return Results.Json(new { gameId, request.TargetWorkerId, status = result.ToString() }, statusCode: status);
         });
-    }
-
-    private static async Task<IResult> TransferAndBuildResultAsync(
-        IWorkerTransfers transfers, string gameId, string targetWorkerId, CancellationToken aborted)
-    {
-        var result = await transfers.TransferAsync(gameId, targetWorkerId).WaitAsync(aborted);
-        var status = result switch
-        {
-            TransferResult.Transferred or TransferResult.AlreadyAssigned => 200,
-            TransferResult.UnknownGame or TransferResult.UnknownWorker => 404,
-            TransferResult.InProgress => 409,
-            TransferResult.TargetFull => 429,
-            _ => 503
-        };
-        return Results.Json(new { gameId, targetWorkerId, status = result.ToString() }, statusCode: status);
     }
 }

@@ -75,9 +75,9 @@ public sealed class GameServerOptions
         var converted = new Dictionary<string, CommandDefinitionDto>(StringComparer.Ordinal);
         foreach (var (name, def) in raw)
         {
-            Guard.Require(def is not null, () => new ArgumentException($"Command '{name}' definition cannot be null."));
+            if (def is null) throw new ArgumentException($"Command '{name}' definition cannot be null.");
 
-            var args = def!.Arguments?.ToDictionary(
+            var args = def.Arguments?.ToDictionary(
                 pair => pair.Key,
                 pair => new CommandArgumentSpecDto(
                     pair.Value.Type,
@@ -96,20 +96,20 @@ public sealed class GameServerOptions
 
     public void Validate()
     {
-        Guard.Reject(LateCommandCapacity <= 0, () => new ArgumentException("LateCommandCapacity must be positive."));
+        if (LateCommandCapacity <= 0) throw new ArgumentException("LateCommandCapacity must be positive.");
 
         ArgumentException.ThrowIfNullOrWhiteSpace(ServerId);
-        Guard.Reject(WorkerCount <= 0 || ExecutorsPerWorker <= 0 || QueueCapacity <= 0 || QuantumMilliseconds <= 0,
-            () => new ArgumentException("WorkerCount, ExecutorsPerWorker, QueueCapacity and QuantumMilliseconds must be positive."));
-        Guard.Reject(MaxResultConnections <= 0 || ResultCapacity <= 0 || ResultSendTimeoutMilliseconds <= 0,
-            () => new ArgumentException("Result connection, capacity and timeout limits must be positive."));
-        Guard.Reject(Games is null || (!AllowEmptyGames && Games.Count == 0) || Games.Any(game => game is null ||
+        if (WorkerCount <= 0 || ExecutorsPerWorker <= 0 || QueueCapacity <= 0 || QuantumMilliseconds <= 0)
+            throw new ArgumentException("WorkerCount, ExecutorsPerWorker, QueueCapacity and QuantumMilliseconds must be positive.");
+        if (MaxResultConnections <= 0 || ResultCapacity <= 0 || ResultSendTimeoutMilliseconds <= 0)
+            throw new ArgumentException("Result connection, capacity and timeout limits must be positive.");
+        if (Games is null || (!AllowEmptyGames && Games.Count == 0) || Games.Any(game => game is null ||
             string.IsNullOrWhiteSpace(game.Id) || game.Generation < 0) ||
-            Games.Select(game => game.Id).Distinct(StringComparer.Ordinal).Count() != Games.Count,
-            () => new ArgumentException("Configure games with unique IDs and non-negative generations."));
-        foreach (var game in Games!)
+            Games.Select(game => game.Id).Distinct(StringComparer.Ordinal).Count() != Games.Count)
+            throw new ArgumentException("Configure games with unique IDs and non-negative generations.");
+        foreach (var game in Games)
         {
-            Guard.Reject(game.Objects is null || game.Objects.Any(item => item is null ||
+            if (game.Objects is null || game.Objects.Any(item => item is null ||
                 string.IsNullOrWhiteSpace(item.Id) || item.Position is null || item.Velocity is null ||
                 (item.Speed is { } speed && (!double.IsFinite(speed) || speed < 0)) ||
                 item.Position.Length == 0 || item.Position.Length != item.Velocity.Length ||
@@ -118,15 +118,15 @@ public sealed class GameServerOptions
                 item.FuelLevel < 0 || item.FuelConsumption < 0 ||
                 item.MaxHealth is <= 0 || item.Health is < 0 ||
                 (item.Health is { } h && h > (item.MaxHealth ?? Ship.DefaultHealth))) ||
-                game.Objects.Select(item => item.Id).Distinct(StringComparer.Ordinal).Count() != game.Objects.Count,
-                () => new ArgumentException($"Game '{game.Id}' needs unique objects with valid vectors, angles and fuel."));
+                game.Objects.Select(item => item.Id).Distinct(StringComparer.Ordinal).Count() != game.Objects.Count)
+                throw new ArgumentException($"Game '{game.Id}' needs unique objects with valid vectors, angles and fuel.");
         }
 
         var rules = LoadRules();
         var commands = LoadCommands();
         var errors = new List<string>();
         GameRulePolicyCatalog.Validate(rules, commands, errors);
-        Guard.Require(errors.Count == 0, () => new ArgumentException(string.Join(" ", errors)));
+        if (errors.Count > 0) throw new ArgumentException(string.Join(" ", errors));
     }
 }
 

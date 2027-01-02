@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using SpaceBattle.Lib;
 using SpaceBattle.Lib.Server;
 
 namespace SpaceBattle.Server;
@@ -25,8 +24,8 @@ public sealed class ResultChannelRegistry : ICommandResultChannels
     {
         lock (_gate)
         {
-            Guard.Reject(_stopping, () => new InvalidOperationException(SubmissionReasons.ServerStopped));
-            Guard.Reject(_sessions.Count == _maxConnections, () => new InvalidOperationException(SubmissionReasons.ResultChannelFull));
+            if (_stopping) throw new InvalidOperationException(SubmissionReasons.ServerStopped);
+            if (_sessions.Count == _maxConnections) throw new InvalidOperationException(SubmissionReasons.ResultChannelFull);
             var channel = new ResultChannel(Convert.ToHexString(RandomNumberGenerator.GetBytes(32)), _capacity);
             _channels.Add(channel.Id, channel);
             _sessions.Add(channel);
@@ -38,10 +37,10 @@ public sealed class ResultChannelRegistry : ICommandResultChannels
     {
         lock (_gate)
         {
-            Guard.Reject(_stopping, () => new InvalidOperationException(SubmissionReasons.ServerStopped));
-            var channel = _channels.GetValueOrDefault(channelId);
-            Guard.Require(channel is not null, () => new InvalidOperationException(SubmissionReasons.ResultChannelUnavailable));
-            return channel!.Reserve();
+            if (_stopping) throw new InvalidOperationException(SubmissionReasons.ServerStopped);
+            if (!_channels.TryGetValue(channelId, out var channel))
+                throw new InvalidOperationException(SubmissionReasons.ResultChannelUnavailable);
+            return channel.Reserve();
         }
     }
 

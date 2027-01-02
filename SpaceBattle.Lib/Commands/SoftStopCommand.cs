@@ -16,13 +16,12 @@ public class SoftStopCommand : ICommand
         // Подменяем цикл потока на опустошение очереди
         _thread.SetStrategy(() =>
         {
-            var drained = _thread.Queue.TryTake(out var cmd);
-            IReadOnlyDictionary<bool, Action> step = new Dictionary<bool, Action>
+            if (!_thread.Queue.TryTake(out var cmd))
             {
-                [true] = () => ExecuteDrained(cmd!),
-                [false] = () => _thread.StopImmediately()
-            };
-            step[drained]();
+                _thread.StopImmediately();
+                return;
+            }
+            ExecuteDrained(cmd);
         });
     }
 

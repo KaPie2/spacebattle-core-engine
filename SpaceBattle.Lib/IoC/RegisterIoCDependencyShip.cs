@@ -129,7 +129,8 @@ public class RegisterIoCDependencyShip : ICommand
         var delta = ResolveIntArg(args, "delta", 1);
         return new TransactionalVelocityCommand(ship, TryResolveTransactionManager(), state, s =>
         {
-            Guard.Require(s.Velocity.Size == 2, () => new ArgumentException("Speed change requires a 2D velocity."));
+            if (s.Velocity.Size != 2)
+                throw new ArgumentException("Speed change requires a 2D velocity.");
 
             var nextSpeed = Math.Max(0, s.Speed + (double)sign * delta);
             var heading = s.Speed == 0 || s.Velocity == ShipHeadingMath.AlongHeading(s, s.Angle)
@@ -169,7 +170,8 @@ public class RegisterIoCDependencyShip : ICommand
             {
                 var scale = ship.Angle.Denominator;
                 var scaled = (long)(degrees % 360) * scale;
-                Guard.Require(scaled % 360 == 0, () => new CommandException($"Cannot turn {degrees} degrees on a {scale}-step scale."));
+                if (scaled % 360 != 0)
+                    throw new CommandException($"Cannot turn {degrees} degrees on a {scale}-step scale.");
                 return new Angle([sign * (int)(scaled / 360), scale]);
             }
     : ResolveRotationDelta(args, sign);
@@ -224,15 +226,17 @@ public class RegisterIoCDependencyShip : ICommand
             {
                 var nextAngle = ship.Angle + delta;
                 var velocity = velocityForHeading?.Invoke(ship, nextAngle);
-                Guard.When(velocity is not null, () =>
+                if (velocity is not null)
                 {
-                    Guard.Require(velocity!.Size == ship.Position.Size, () => new ArgumentException("Incompatible velocity dimensions."));
+                    if (velocity.Size != ship.Position.Size)
+                        throw new ArgumentException("Incompatible velocity dimensions.");
                     transactions.SetProperty("Velocity", velocity);
-                });
+                }
                 transactions.SetProperty("Angle", nextAngle);
                 transactions.Commit();
                 ship.Angle = nextAngle;
-                Guard.When(velocity is not null, () => ship.SetMotion(velocity!, ship.Speed));
+                if (velocity is not null)
+                    ship.SetMotion(velocity, ship.Speed);
             }
             catch
             {
@@ -256,7 +260,8 @@ public class RegisterIoCDependencyShip : ICommand
             try
             {
                 var (updated, speed) = nextVelocity(ship);
-                Guard.Require(updated.Size == ship.Position.Size, () => new ArgumentException("Incompatible velocity dimensions."));
+                if (updated.Size != ship.Position.Size)
+                    throw new ArgumentException("Incompatible velocity dimensions.");
 
                 transactions.SetProperty("Velocity", updated);
                 transactions.SetProperty("Speed", speed);
@@ -307,7 +312,8 @@ public class RegisterIoCDependencyShip : ICommand
     {
         public void Execute()
         {
-            Guard.Require(damage > 0 && range > 0, () => new ArgumentOutOfRangeException(nameof(damage), "Fire damage and range must be positive."));
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(damage);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(range);
 
             var objects = TryResolveGameObjects();
             var candidates = objects?.Values
@@ -322,7 +328,8 @@ public class RegisterIoCDependencyShip : ICommand
                 ? dict
                 : null;
 
-            Guard.When(hitTarget is not null, () => ApplyDamage(hitTarget!, hitState, damage));
+            if (hitTarget is not null)
+                ApplyDamage(hitTarget, hitState, damage);
 
             var from = shooter.Position.Size >= 2
                 ? new[] { shooter.Position[0], shooter.Position[1] }

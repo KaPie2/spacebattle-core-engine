@@ -47,25 +47,27 @@ public class TransactionManager : ITransactionManager
         public void Commit(TransactionManager owner)
         {
             var target = owner._target!;
-            var undo = new Stack<(string Key, bool Existed, object? Value)>(owner._pendingUpdates.Count);
+            var undo = new Stack<Action>(owner._pendingUpdates.Count);
             try
             {
                 foreach (var (key, value) in owner._pendingUpdates)
                 {
-                    var existed = target.TryGetValue(key, out var previous);
+                    Action step = target.TryGetValue(key, out var previous)
+                        ? () => RestoreExisting(target, key, previous)
+                        : () => RemoveAdded(target, key);
                     // A custom setter can throw after changing the value.
-                    undo.Push((key, existed, previous));
+                    undo.Push(step);
                     target[key] = value;
                 }
             }
             catch (Exception failure)
             {
                 var errors = new List<Exception> { failure };
-                foreach (var (key, existed, previous) in undo)
+                foreach (var undoStep in undo)
                 {
                     try
                     {
-                        Restore(target, key, existed, previous);
+                        undoStep();
                     }
                     catch (Exception restoreFailure)
                     {
@@ -73,7 +75,8 @@ public class TransactionManager : ITransactionManager
                     }
                 }
 
-                Guard.Reject(errors.Count > 1, () => new AggregateException("Не удалось полностью восстановить состояние.", errors));
+                if (errors.Count > 1)
+                    throw new AggregateException("Не удалось полностью восстановить состояние.", errors);
                 throw;
             }
             finally
@@ -88,20 +91,17 @@ public class TransactionManager : ITransactionManager
     private static readonly ITransactionState IdleState = new IdleTransactionState();
     private static readonly ITransactionState ActiveState = new ActiveTransactionState();
 
-    private static readonly IReadOnlyDictionary<bool, Action<IDictionary<string, object>, string, object?>> RestoreHandlers =
-        new Dictionary<bool, Action<IDictionary<string, object>, string, object?>>
-        {
-            [true] = (target, key, previous) =>
-            {
-                var present = target.TryGetValue(key, out var current);
-                Guard.When(!present || !ReferenceEquals(current, previous), () => target[key] = previous!);
-            },
-            [false] = (target, key, _) =>
-            {
-                var present = target.TryGetValue(key, out _);
-                Guard.Reject(present && !target.Remove(key), () => new InvalidOperationException($"Не удалось удалить свойство {key}."));
-            }
-        };
+    private static void RestoreExisting(IDictionary<string, object> target, string key, object? previous)
+    {
+        if (!target.TryGetValue(key, out var current) || !ReferenceEquals(current, previous))
+            target[key] = previous!;
+    }
+
+    private static void RemoveAdded(IDictionary<string, object> target, string key)
+    {
+        if (target.TryGetValue(key, out _) && !target.Remove(key))
+            throw new InvalidOperationException($"Не удалось удалить свойство {key}.");
+    }
 
     private IDictionary<string, object>? _target;
     private readonly Dictionary<string, object> _pendingUpdates = new();
@@ -129,9 +129,6 @@ public class TransactionManager : ITransactionManager
     public void Commit() => _state.Commit(this);
 
     public void Rollback() => _state.Rollback(this);
-
-    private static void Restore(IDictionary<string, object> target, string key, bool existed, object? previous) =>
-        RestoreHandlers[existed](target, key, previous);
 
     private void ResetToIdle()
     {

@@ -42,8 +42,8 @@ public sealed class WorkerSupervisor
 
         lock (_gate)
         {
-            Guard.Reject(_workers.ContainsKey(worker.WorkerId),
-                () => new ArgumentException($"Воркер '{worker.WorkerId}' уже зарегистрирован.", nameof(worker)));
+            if (_workers.ContainsKey(worker.WorkerId))
+                throw new ArgumentException($"Воркер '{worker.WorkerId}' уже зарегистрирован.", nameof(worker));
 
             _workers.Add(worker.WorkerId, worker);
             foreach (var gameId in worker.AssignedGames)
@@ -84,9 +84,8 @@ public sealed class WorkerSupervisor
             : (_recoveryPending[workerId] = current.DrainPendingCommands());
 
         var assigned = current.AssignedGames;
-        Guard.Reject(
-            restoreQueue.Any(message => !assigned.Contains(message.GameId)),
-            () => new InvalidOperationException("Recovery backlog includes a game owned by a different worker."));
+        if (restoreQueue.Any(message => !assigned.Contains(message.GameId)))
+            throw new InvalidOperationException("Recovery backlog includes a game owned by a different worker.");
 
         var replacement = _factory.CreateReplacement(current.WorkerId, assigned, restoreQueue);
         try { replacement.Start(); }

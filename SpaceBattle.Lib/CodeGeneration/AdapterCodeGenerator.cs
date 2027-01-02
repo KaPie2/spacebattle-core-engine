@@ -38,20 +38,6 @@ public class AdapterCodeGenerator
             )
         };
 
-    private static readonly IReadOnlyDictionary<bool, Func<string, string>> FactoryPlaceholderHandlers =
-        new Dictionary<bool, Func<string, string>>
-        {
-            [true] = template => template.Replace("{{Factory}}", ReadTemplate("AdapterFactoryTemplate.txt").TrimEnd()),
-            [false] = template => template
-        };
-
-    private static readonly IReadOnlyDictionary<bool, Action> PropertyMarkerValidation =
-        new Dictionary<bool, Action>
-        {
-            [true] = () => { },
-            [false] = () => throw new InvalidDataException("В AdapterPropertyTemplate.txt должны быть секции GetterTemplate и SetterTemplate в указанном порядке.")
-        };
-
     private readonly string? _template;
 
     public AdapterCodeGenerator(string? template = null)
@@ -100,7 +86,10 @@ public class AdapterCodeGenerator
         var template = ReadTemplate("AdapterPropertyTemplate.txt");
         var getterStart = template.IndexOf(getterMarker, StringComparison.Ordinal);
         var setterStart = template.IndexOf(setterMarker, StringComparison.Ordinal);
-        PropertyMarkerValidation[getterStart >= 0 && setterStart >= getterStart + getterMarker.Length]();
+        if (getterStart < 0 || setterStart < getterStart + getterMarker.Length)
+        {
+            throw new InvalidDataException("В AdapterPropertyTemplate.txt должны быть секции GetterTemplate и SetterTemplate в указанном порядке.");
+        }
 
         return (
             template[..getterStart].TrimEnd(),
@@ -193,7 +182,9 @@ public class AdapterCodeGenerator
         }
 
         var rawTemplate = GetAdapterTemplate();
-        var adapterTemplate = FactoryPlaceholderHandlers[rawTemplate.Contains("{{Factory}}", StringComparison.Ordinal)](rawTemplate);
+        var adapterTemplate = rawTemplate.Contains("{{Factory}}", StringComparison.Ordinal)
+            ? rawTemplate.Replace("{{Factory}}", ReadTemplate("AdapterFactoryTemplate.txt").TrimEnd())
+            : rawTemplate;
 
         var code = adapterTemplate
             .Replace("{{AdapterClassName}}", adapterClassName)

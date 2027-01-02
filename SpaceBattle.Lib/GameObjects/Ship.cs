@@ -134,7 +134,8 @@ public class Ship : IMovingObject, IRotatingObject, IFuelable, IShapedObject
         _position = position;
         _velocity = velocity;
         Speed = speed ?? ShipHeadingMath.Magnitude(velocity);
-        Guard.Require(double.IsFinite(Speed) && Speed >= 0, () => new ArgumentOutOfRangeException(nameof(speed)));
+        if (!double.IsFinite(Speed) || Speed < 0)
+            throw new ArgumentOutOfRangeException(nameof(speed));
         _angle = direction;
         _angleVelocity = angleVelocity ?? new Angle(new int[] { 0, direction.Denominator });
         _fuelLevel = fuelLevel;
@@ -150,7 +151,8 @@ public class Ship : IMovingObject, IRotatingObject, IFuelable, IShapedObject
 
     internal int BurnFuelForMove()
     {
-        Guard.Require(FuelLevel >= FuelConsumption, () => new InvalidOperationException("Недостаточно топлива для выполнения перемещения."));
+        if (FuelLevel < FuelConsumption)
+            throw new InvalidOperationException("Недостаточно топлива для выполнения перемещения.");
         return FuelLevel - FuelConsumption;
     }
 

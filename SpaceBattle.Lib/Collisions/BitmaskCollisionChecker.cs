@@ -23,10 +23,9 @@ public sealed class BitmaskCollisionChecker : ICollisionChecker
         var p2 = movingObject2.Position ?? throw new ArgumentNullException(nameof(movingObject2.Position));
         var v2 = movingObject2.Velocity ?? throw new ArgumentNullException(nameof(movingObject2.Velocity));
 
-        Guard.Require(
-            p1.Size >= MinVectorDimensions && p2.Size >= MinVectorDimensions &&
-            v1.Size >= MinVectorDimensions && v2.Size >= MinVectorDimensions,
-            () => new ArgumentException("Векторы позиции и скорости должны иметь не менее 2 измерений."));
+        if (p1.Size < MinVectorDimensions || p2.Size < MinVectorDimensions ||
+            v1.Size < MinVectorDimensions || v2.Size < MinVectorDimensions)
+            throw new ArgumentException("Векторы позиции и скорости должны иметь не менее 2 измерений.");
 
         var (shape1, angle1) = ResolveMask(movingObject1);
         var (shape2, angle2) = ResolveMask(movingObject2);

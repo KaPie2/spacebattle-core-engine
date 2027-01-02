@@ -13,14 +13,16 @@ public class SpatialGrid : ISpatialGrid
 
     public SpatialGrid(int cellSize = DefaultCellSize)
     {
-        Guard.Require(cellSize > 0, () => new ArgumentException("Cell size must be positive", nameof(cellSize)));
+        if (cellSize <= 0)
+            throw new ArgumentException("Cell size must be positive", nameof(cellSize));
         CellSize = cellSize;
     }
 
     public GridPoint GetCell(NVector? position)
     {
         ArgumentNullException.ThrowIfNull(position);
-        Guard.Require(position.Size >= MinVectorDimensions, () => new ArgumentException("Position must have at least 2 dimensions", nameof(position)));
+        if (position.Size < MinVectorDimensions)
+            throw new ArgumentException("Position must have at least 2 dimensions", nameof(position));
 
         int cellX = (int)Math.Floor((double)position[0] / CellSize);
         int cellY = (int)Math.Floor((double)position[1] / CellSize);
@@ -31,9 +33,8 @@ public class SpatialGrid : ISpatialGrid
     {
         ArgumentNullException.ThrowIfNull(start);
         ArgumentNullException.ThrowIfNull(velocity);
-        Guard.Require(
-            start.Size >= MinVectorDimensions && velocity.Size >= MinVectorDimensions,
-            () => new ArgumentException("Vectors must have at least 2 dimensions"));
+        if (start.Size < MinVectorDimensions || velocity.Size < MinVectorDimensions)
+            throw new ArgumentException("Vectors must have at least 2 dimensions");
 
         var x0 = start[0];
         var y0 = start[1];
@@ -99,18 +100,12 @@ public class SpatialGrid : ISpatialGrid
     public void Remove(IMovingObject? obj)
     {
         ArgumentNullException.ThrowIfNull(obj);
-        Guard.When(_objectCells.TryGetValue(obj, out var cells), () => RemoveFromCells(obj, cells!));
-    }
-
-    private void RemoveFromCells(IMovingObject obj, HashSet<GridPoint> cells)
-    {
+        if (!_objectCells.TryGetValue(obj, out var cells)) return;
         foreach (var cell in cells)
         {
-            Guard.When(_grid.TryGetValue(cell, out var list), () =>
-            {
-                list!.Remove(obj);
-                Guard.When(list.Count == 0, () => _grid.Remove(cell));
-            });
+            if (!_grid.TryGetValue(cell, out var list)) continue;
+            list.Remove(obj);
+            if (list.Count == 0) _grid.Remove(cell);
         }
         _objectCells.Remove(obj);
     }
@@ -128,13 +123,11 @@ public class SpatialGrid : ISpatialGrid
 
         foreach (var neighbor in neighborOffsets)
         {
-            Guard.When(_grid.TryGetValue(neighbor, out var list), () =>
+            if (!_grid.TryGetValue(neighbor, out var list)) continue;
+            foreach (var other in list.Where(other => !ReferenceEquals(other, obj)))
             {
-                foreach (var other in list!.Where(other => !ReferenceEquals(other, obj)))
-                {
-                    candidates.Add(other);
-                }
-            });
+                candidates.Add(other);
+            }
         }
 
         return candidates;

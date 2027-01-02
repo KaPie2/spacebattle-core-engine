@@ -7,19 +7,13 @@ public sealed class ResultWebSocketEndpoint(ResultChannelRegistry registry, Time
 {
     public async Task Handle(HttpContext context)
     {
-        var validUpgrade = context.WebSockets.IsWebSocketRequest
-            && context.WebSockets.WebSocketRequestedProtocols.Contains(ResultWebSocketSession.Subprotocol);
-        await (validUpgrade ? HandleUpgradeAsync(context) : RejectBadRequestAsync(context));
-    }
+        if (!context.WebSockets.IsWebSocketRequest ||
+            !context.WebSockets.WebSocketRequestedProtocols.Contains(ResultWebSocketSession.Subprotocol))
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
 
-    private static Task RejectBadRequestAsync(HttpContext context)
-    {
-        context.Response.StatusCode = StatusCodes.Status400BadRequest;
-        return Task.CompletedTask;
-    }
-
-    private async Task HandleUpgradeAsync(HttpContext context)
-    {
         ResultChannel channel;
         try { channel = registry.Open(); }
         catch (InvalidOperationException error)

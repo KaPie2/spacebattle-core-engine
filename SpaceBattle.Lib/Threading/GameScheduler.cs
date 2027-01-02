@@ -18,11 +18,11 @@ public sealed class GameScheduler
     public void NotifyReady(IScheduledGame game)
     {
         var slot = GetSlot(game);
-        Guard.When(slot.State == GameSlotState.Empty && game.HasWork, () =>
+        if (slot.State == GameSlotState.Empty && game.HasWork)
         {
             slot.State = GameSlotState.Ready;
             _readyGames.AddLast(slot);
-        });
+        }
     }
 
     public bool TryLease(out GameSlot slot) => TryLease(out slot, null);
@@ -33,15 +33,15 @@ public sealed class GameScheduler
         {
             var candidate = first.Value;
             _readyGames.RemoveFirst();
-            var skipForRelease = releasing?.Invoke(candidate.Game) == true;
-            Guard.When(!skipForRelease && !candidate.Game.HasWork, () => candidate.State = GameSlotState.Empty);
-            bool canLease = !skipForRelease && candidate.Game.HasWork;
-            while (canLease)
+            if (releasing?.Invoke(candidate.Game) == true) continue;
+            if (!candidate.Game.HasWork)
             {
-                candidate.State = GameSlotState.Running;
-                slot = candidate;
-                return true;
+                candidate.State = GameSlotState.Empty;
+                continue;
             }
+            candidate.State = GameSlotState.Running;
+            slot = candidate;
+            return true;
         }
         slot = null!;
         return false;
@@ -49,15 +49,17 @@ public sealed class GameScheduler
 
     public void Complete(GameSlot slot, bool reschedule = true)
     {
-        Guard.Require(slot.State == GameSlotState.Running, () => new InvalidOperationException("Game has no outstanding lease."));
+        if (slot.State != GameSlotState.Running)
+            throw new InvalidOperationException("Game has no outstanding lease.");
         slot.ReturnLease();
         var releasePending = _onReturn.Remove(slot, out var release);
-        IReadOnlyDictionary<bool, Action> completionHandlers = new Dictionary<bool, Action>
+        if (!reschedule) return;
+        if (releasePending)
         {
-            [true] = () => Guard.When(reschedule, release!),
-            [false] = () => Guard.When(reschedule, () => NotifyReady(slot.Game))
-        };
-        completionHandlers[releasePending]();
+            release!();
+            return;
+        }
+        NotifyReady(slot.Game);
     }
 
     // Called at the transfer marker, on the source dispatcher. Never wait for an executor here.
@@ -70,30 +72,22 @@ public sealed class GameScheduler
             detached();
         }
 
-        IReadOnlyDictionary<bool, Action> releaseHandlers = new Dictionary<bool, Action>
+        if (slot.State == GameSlotState.Running)
         {
-            [true] = () => _onReturn.Add(slot, Detach),
-            [false] = () =>
-            {
-                _readyGames.Remove(slot);
-                Detach();
-            }
-        };
-        releaseHandlers[slot.State == GameSlotState.Running]();
+            _onReturn.Add(slot, Detach);
+            return;
+        }
+        _readyGames.Remove(slot);
+        Detach();
     }
 
     // Synchronous composition retained for standalone callers, not the server runtime.
     public bool TryRunNext()
     {
-        var leased = TryLease(out var slot);
-        Guard.When(leased, () => RunLeasedSync(slot));
-        return leased;
-    }
-
-    private void RunLeasedSync(GameSlot slot)
-    {
+        if (!TryLease(out var slot)) return false;
         try { slot.Game.Execute(); }
         catch { Complete(slot, false); throw; }
         Complete(slot);
+        return true;
     }
 }

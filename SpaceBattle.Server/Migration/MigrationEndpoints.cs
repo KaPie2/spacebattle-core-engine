@@ -1,6 +1,5 @@
 using System.Security.Cryptography;
 using System.Text;
-using SpaceBattle.Lib;
 using SpaceBattle.Lib.Server;
 
 namespace SpaceBattle.Server;
@@ -23,7 +22,7 @@ public static class MigrationEndpoints
         async Task<IResult> Start(TransferRequest request) =>
             Results.Json(await service.TransferAsync(request.GameId, request.TargetServerId));
 
-        Guard.When(settings.LocalMonitor, () => MapLocalMonitor(app, transfers, settings, service));
+        if (settings.LocalMonitor) MapLocalMonitor(app, transfers, settings, service);
 
         var routes = transfers.MapGroup("/internal/transfers");
         var key = SHA256.HashData(Encoding.UTF8.GetBytes(settings.SharedKey));
@@ -61,17 +60,16 @@ public static class MigrationEndpoints
             var context = call.HttpContext;
             var http = context.Request;
             var remote = context.Connection.RemoteIpAddress;
-            var allowed = remote is not null && System.Net.IPAddress.IsLoopback(remote) &&
-                http.Host.Host == "127.0.0.1" && http.Headers.Origin.ToString() == $"{http.Scheme}://{http.Host}";
-            return !allowed
-                ? Results.StatusCode(403)
-                : await ExecuteMonitorCallAsync(app.Logger, call, next);
+            if (remote is null || !System.Net.IPAddress.IsLoopback(remote) ||
+                http.Host.Host != "127.0.0.1" || http.Headers.Origin.ToString() != $"{http.Scheme}://{http.Host}")
+                return Results.StatusCode(403);
+            return await ExecuteMonitorCallAsync(app.Logger, call, next);
         });
         monitor.MapPost("/transfer", async Task<IResult> (TransferRequest request) =>
         {
-            return string.IsNullOrEmpty(request.TargetServerId) || !peers.ContainsKey(request.TargetServerId)
-                ? Results.BadRequest()
-                : Results.Json(await service.TransferFromMonitorAsync(request.GameId, request.TargetServerId));
+            if (string.IsNullOrEmpty(request.TargetServerId) || !peers.ContainsKey(request.TargetServerId))
+                return Results.BadRequest();
+            return Results.Json(await service.TransferFromMonitorAsync(request.GameId, request.TargetServerId));
         });
         monitor.MapPost("/resolve/{operationId}", async (string operationId) =>
             Results.Json(await service.ResolveFromMonitorAsync(operationId)));

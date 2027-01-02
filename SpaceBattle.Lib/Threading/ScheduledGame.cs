@@ -42,7 +42,10 @@ public sealed class ScheduledGame : IScheduledGame, ICommandReceiver
         _commands.Enqueue(command);
     }
 
-    public void Execute() => Guard.When(HasWork, () => _scopedQuantum.Execute());
+    public void Execute()
+    {
+        if (HasWork) _scopedQuantum.Execute();
+    }
 
     private void ExecuteQuantum()
     {

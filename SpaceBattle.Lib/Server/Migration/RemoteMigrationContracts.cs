@@ -45,12 +45,12 @@ public sealed record GameMigrationPackage(
         ArgumentException.ThrowIfNullOrWhiteSpace(OperationId);
         ArgumentException.ThrowIfNullOrWhiteSpace(GameId);
         ArgumentException.ThrowIfNullOrWhiteSpace(SourceServerId);
-        Guard.Reject(TargetServerId != serverId || SourceServerId == serverId,
-            () => new ArgumentException("Invalid migration destination."));
-        Guard.Reject(FormatVersion != ServerSnapshotReader.SupportedFormatVersion || Generation < 0,
-            () => new ArgumentException("Invalid snapshot version or game generation."));
-        Guard.Reject(State?.Objects is null || State.PendingCommands is { Count: > 0 },
-            () => new ArgumentException("Migration requires a snapshot after draining the game."));
+        if (TargetServerId != serverId || SourceServerId == serverId)
+            throw new ArgumentException("Invalid migration destination.");
+        if (FormatVersion != ServerSnapshotReader.SupportedFormatVersion || Generation < 0)
+            throw new ArgumentException("Invalid snapshot version or game generation.");
+        if (State?.Objects is null || State.PendingCommands is { Count: > 0 })
+            throw new ArgumentException("Migration requires a snapshot after draining the game.");
     }
 }
 
@@ -73,28 +73,34 @@ public sealed record MigrationResult(
     [property: JsonRequired] MigrationStatus Status,
     string? Reason = null)
 {
+    private static readonly Dictionary<RemoteAckStatus, MigrationStatus> StatusByAck = new()
+    {
+        [RemoteAckStatus.Accepted] = MigrationStatus.Completed,
+        [RemoteAckStatus.AlreadyAccepted] = MigrationStatus.Completed,
+        [RemoteAckStatus.Rejected] = MigrationStatus.Rejected
+    };
+
+    private static readonly Dictionary<RemoteOperationLookupStatus, MigrationStatus> StatusByLookup = new()
+    {
+        [RemoteOperationLookupStatus.Completed] = MigrationStatus.Completed,
+        [RemoteOperationLookupStatus.Rejected] = MigrationStatus.Rejected
+    };
+
     public static MigrationResult FromAck(GameMigrationPackage package, RemoteMigrationAck? ack)
     {
-        var validAck = ack is not null && ack.OperationId == package.OperationId;
-        var status = validAck
-            ? ack!.Status switch
-            {
-                RemoteAckStatus.Accepted or RemoteAckStatus.AlreadyAccepted => MigrationStatus.Completed,
-                RemoteAckStatus.Rejected => MigrationStatus.Rejected,
-                _ => MigrationStatus.Indeterminate
-            }
-            : MigrationStatus.Indeterminate;
-        return new(package.OperationId, package.GameId, package.TargetServerId, status, validAck ? ack!.Reason : null);
+        if (ack is null || ack.OperationId != package.OperationId)
+            return new(package.OperationId, package.GameId, package.TargetServerId, MigrationStatus.Indeterminate);
+        var status = StatusByAck.GetValueOrDefault(ack.Status, MigrationStatus.Indeterminate);
+        return new(package.OperationId, package.GameId, package.TargetServerId, status, ack.Reason);
     }
 
     // NotFound alone cannot rule out a delayed request arriving after the lookup.
-    public MigrationResult Reconcile(RemoteOperationLookupStatus lookup) =>
-        Status != MigrationStatus.Indeterminate ? this : lookup switch
-        {
-            RemoteOperationLookupStatus.Completed => this with { Status = MigrationStatus.Completed, Reason = null },
-            RemoteOperationLookupStatus.Rejected => this with { Status = MigrationStatus.Rejected, Reason = null },
-            _ => this
-        };
+    public MigrationResult Reconcile(RemoteOperationLookupStatus lookup)
+    {
+        if (Status != MigrationStatus.Indeterminate) return this;
+        if (!StatusByLookup.TryGetValue(lookup, out var next)) return this;
+        return this with { Status = next, Reason = null };
+    }
 }
 
 public interface IRemoteMigrationTransport

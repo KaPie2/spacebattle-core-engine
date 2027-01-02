@@ -18,7 +18,8 @@ public class NVector
     {
         ArgumentNullException.ThrowIfNull(a);
         ArgumentNullException.ThrowIfNull(b);
-        Guard.Require(a.Size == b.Size, () => new ArgumentException("Dimensions are not compatible"));
+        if (a.Size != b.Size)
+            throw new ArgumentException("Dimensions are not compatible");
 
         int[] res = new int[a.Size];
         for (int i = 0; i < a.Size; i++)

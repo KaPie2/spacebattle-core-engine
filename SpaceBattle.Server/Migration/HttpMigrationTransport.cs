@@ -1,5 +1,4 @@
 using System.Net.Http.Json;
-using SpaceBattle.Lib;
 using SpaceBattle.Lib.Server;
 
 namespace SpaceBattle.Server;
@@ -13,13 +12,13 @@ public sealed class MigrationOptions
     public int TimeoutMilliseconds { get; set; } = 5000;
     public void Validate(string serverId)
     {
-        Guard.Reject(string.IsNullOrWhiteSpace(serverId) || string.IsNullOrWhiteSpace(SharedKey) || SharedKey.Length < 32 || TimeoutMilliseconds <= 0,
-            () => new ArgumentException("Migration requires ServerId, a shared key of at least 32 characters and a positive timeout."));
+        if (string.IsNullOrWhiteSpace(serverId) || string.IsNullOrWhiteSpace(SharedKey) || SharedKey.Length < 32 || TimeoutMilliseconds <= 0)
+            throw new ArgumentException("Migration requires ServerId, a shared key of at least 32 characters and a positive timeout.");
         foreach (var (id, address) in Peers)
-            Guard.Reject(string.IsNullOrWhiteSpace(id) || id == serverId || !Uri.TryCreate(address, UriKind.Absolute, out var uri) ||
+            if (string.IsNullOrWhiteSpace(id) || id == serverId || !Uri.TryCreate(address, UriKind.Absolute, out var uri) ||
                 (uri.Scheme != "https" && !(uri.Scheme == "http" && uri.IsLoopback)) || uri.UserInfo.Length != 0 ||
-                uri.Query.Length != 0 || uri.Fragment.Length != 0,
-                () => new ArgumentException("Migration peers must use HTTPS or loopback HTTP and distinct server IDs."));
+                uri.Query.Length != 0 || uri.Fragment.Length != 0)
+                throw new ArgumentException("Migration peers must use HTTPS or loopback HTTP and distinct server IDs.");
     }
 }
 
@@ -32,11 +31,10 @@ public sealed class HttpMigrationTransport : IRemoteMigrationTransport, IDisposa
         options.Validate(serverId);
         _options = options;
         var handler = new HttpClientHandler { AllowAutoRedirect = false };
-        Guard.When(options.PeerFingerprint is { Length: > 0 }, () =>
+        if (options.PeerFingerprint is { Length: > 0 } fingerprint)
         {
-            var fingerprint = options.PeerFingerprint!;
-            Guard.Reject(options.Peers.Count != 1 || new Uri(options.Peers.Single().Value).Scheme != "https",
-                () => new ArgumentException("Certificate pinning requires one HTTPS peer."));
+            if (options.Peers.Count != 1 || new Uri(options.Peers.Single().Value).Scheme != "https")
+                throw new ArgumentException("Certificate pinning requires one HTTPS peer.");
             handler.UseProxy = false;
             handler.ServerCertificateCustomValidationCallback = (_, certificate, _, errors) =>
                 certificate is not null &&
@@ -44,7 +42,7 @@ public sealed class HttpMigrationTransport : IRemoteMigrationTransport, IDisposa
                 DateTime.Now >= certificate.NotBefore && DateTime.Now <= certificate.NotAfter &&
                 fingerprint.Equals(certificate.GetCertHashString(System.Security.Cryptography.HashAlgorithmName.SHA256),
                     StringComparison.OrdinalIgnoreCase);
-        });
+        }
         _client = new HttpClient(handler)
         { Timeout = TimeSpan.FromMilliseconds(options.TimeoutMilliseconds) };
         _client.DefaultRequestHeaders.Add("X-Migration-Key", options.SharedKey);
@@ -55,7 +53,7 @@ public sealed class HttpMigrationTransport : IRemoteMigrationTransport, IDisposa
     {
         using var request = new HttpRequestMessage(body is null ? HttpMethod.Get : HttpMethod.Post,
             Address(peer, "internal/transfers/play/" + path));
-        Guard.When(body is not null, () => request.Content = JsonContent.Create(body));
+        if (body is not null) request.Content = JsonContent.Create(body);
         return await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
     }
     public async Task<RemoteOperationLookupStatus> ResolveAsync(string peer, string operationId, CancellationToken token)

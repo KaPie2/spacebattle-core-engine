@@ -12,7 +12,8 @@ public class CollisionChecker : ICollisionChecker
 
     public CollisionChecker(double collisionDistance = DefaultCollisionDistance)
     {
-        Guard.Require(collisionDistance >= 0, () => new ArgumentException("Collision distance cannot be negative", nameof(collisionDistance)));
+        if (collisionDistance < 0)
+            throw new ArgumentException("Collision distance cannot be negative", nameof(collisionDistance));
         _collisionDistance = collisionDistance;
     }
 
@@ -26,10 +27,9 @@ public class CollisionChecker : ICollisionChecker
         var p2 = movingObject2.Position ?? throw new ArgumentNullException(nameof(movingObject2.Position));
         var v2 = movingObject2.Velocity ?? throw new ArgumentNullException(nameof(movingObject2.Velocity));
 
-        Guard.Require(
-            p1.Size >= MinVectorDimensions && p2.Size >= MinVectorDimensions &&
-            v1.Size >= MinVectorDimensions && v2.Size >= MinVectorDimensions,
-            () => new ArgumentException("Vectors must have at least 2 dimensions"));
+        if (p1.Size < MinVectorDimensions || p2.Size < MinVectorDimensions ||
+            v1.Size < MinVectorDimensions || v2.Size < MinVectorDimensions)
+            throw new ArgumentException("Vectors must have at least 2 dimensions");
 
         double dx = p1[0] - p2[0];
         double dy = p1[1] - p2[1];
