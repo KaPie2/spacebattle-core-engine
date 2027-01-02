@@ -1,5 +1,9 @@
 # Текущая передача контекста
 
+## К2 · feature/gameplay-fixes · база `7ede4c7`
+
+Для К2 обновлены [CI](../../.github/workflows/ci.yml), [проверка покрытия](../../scripts/check_coverage.py) и [тесты](../../scripts/tests/test_check_coverage.py). Устранены замечания WHITESPACE в трёх тестовых файлах. [Полная локальная проверка форматирования](../CURRENT_STATE.md) прошла. На PR в main проверить статус job и комментарий GitHub Actions. Далее К4 по [плану](../../ROADMAP.md).
+
 ## К1 · feature/gameplay-fixes · база `a5286c2`
 
 Исправления D5.1 и D6.1 отправлены в origin. К1 закрыт локально. [GameScopeFactoryTests](../../SpaceBattle.Lib.Tests/Server/GameScopeFactoryTests.cs) проверяют изоляцию регистрации и возврат прежнего scope при успехе и исключении. Последняя отдельная проверка П5 перенесена в штатный набор, подключение через Probes.targets удалено. Код сервера и ядра не менялся. Далее К2 — единая проверка обоих показателей покрытия в CI. [Итоги запуска](../CURRENT_STATE.md).

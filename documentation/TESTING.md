@@ -8,7 +8,9 @@
 dotnet test SpaceBattle.sln --configuration Release --filter "FullyQualifiedName~GameWorkerTests"
 dotnet format SpaceBattle.sln --verify-no-changes
 dotnet build SpaceBattle.sln --configuration Release
-dotnet test SpaceBattle.sln --configuration Release --collect "XPlat Code Coverage" --results-directory artifacts/test-results
+$results = Join-Path artifacts ("test-results-" + [guid]::NewGuid())
+dotnet test SpaceBattle.sln --configuration Release --no-build --collect "XPlat Code Coverage" --results-directory "$results"
+python scripts/check_coverage.py "$results"
 python scripts/check_harness.py
 python -m unittest discover -s scripts/tests
 ```
@@ -43,7 +45,9 @@ App.Scopes использует контекст потока: не предпо
 
 Целевое правило команды НФ-02 — **line >90% и branch >90%**. Оценивать оба показателя по целым счётчикам Cobertura без округления. Область оценки — весь отчёт; исключения не вводятся молча.
 
-Текущий workflow в `.github/workflows/ci.yml` печатает результат line-проверки, но не делает `exit 1`, теряет дробную часть и не проверяет branch. Это долг К2. Автоматический строгий coverage gate в этой задаче не добавляется.
+[CI](../.github/workflows/ci.yml) запускает [проверку](../scripts/check_coverage.py) после успешных тестов Release. Для каждой метрики требуется `10 × covered > 9 × valid`. Проценты округляются только для вывода. При нарушении порога скрипт возвращает 1. Такой же код возвращается при отсутствии отчёта, нескольких отчётах, неверном XML и отсутствующих или некорректных счётчиках. Для одного тестового проекта ожидается ровно один coverage.cobertura.xml в свежем каталоге.
+
+Статус покрытия и обе дроби для комментария PR записываются в GITHUB_OUTPUT до завершения скрипта. В PR из этого репозитория комментарий обновляется и при нарушении порога. Для веток из форков остаётся вывод в журнале. Сбой сборки или тестов до измерения не даёт нового заключения о покрытии. ReportGenerator создаёт отчёт отдельно от проверки.
 
 Не снижать порог, не исключать сложные файлы и не добавлять тесты, зеркалящие строки реализации, ради процента. Найди реально незащищённое поведение. Результат проверки указывать с командой, SHA/датой, exit code и пределом доказательства.
 

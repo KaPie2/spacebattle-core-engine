@@ -31,53 +31,39 @@ jobs:
     - name: Build
       run: dotnet build --configuration Release --no-restore
 
+    - name: Test coverage checker
+      run: python3 -m unittest discover -s scripts/tests -p test_check_coverage.py
+
     - name: Test with coverage
-      run: dotnet test --collect:"XPlat Code Coverage" --results-directory:coverage
-
-    - name: Install ReportGenerator
-      run: dotnet tool install -g dotnet-reportgenerator-globaltool --version 5.3.8
-
-    - name: Generate coverage report
+      id: tests
       run: |
-        reportgenerator \
-        -reports:"coverage/**/coverage.cobertura.xml" \
-        -targetdir:"coveragereport" \
-        -reporttypes:"HtmlInline;MarkdownSummaryGithub"
+        results=$(mktemp -d)
+        echo "results=$results" >> "$GITHUB_OUTPUT"
+        dotnet test SpaceBattle.sln --configuration Release --no-build --collect "XPlat Code Coverage" --results-directory "$results"
 
-    - name: Extract coverage percentage
-      id: coverage-percentage
-      run: |
-        COVERAGE_PERCENTAGE=$(grep -E 'Line coverage' coveragereport/SummaryGithub.md | grep -Eo '[0-9]+' | head -1)
-
-        if [ -z "$COVERAGE_PERCENTAGE" ]; then
-          COVERAGE_PERCENTAGE=0
-        fi
-
-        echo "coverage=$COVERAGE_PERCENTAGE" >> $GITHUB_OUTPUT
-        echo "Coverage: $COVERAGE_PERCENTAGE%"
-
-    - name: Check coverage threshold
-      run: |
-        COVERAGE=${{ steps.coverage-percentage.outputs.coverage }}
-        THRESHOLD=90
-        
-        if (( $(echo "$COVERAGE < $THRESHOLD" | bc -l) )); then
-          echo "Coverage is $COVERAGE%, which is below the required $THRESHOLD%"
-        else
-          echo "Coverage is $COVERAGE%, satisfies the coverage condition (> $THRESHOLD%)"
-        fi
+    - name: Require line and branch coverage above 90%
+      id: coverage
+      run: python3 scripts/check_coverage.py "${{ steps.tests.outputs.results }}"
 
     - name: Comment PR with coverage report
-      if: github.event_name == 'pull_request'
+      if: ${{ !cancelled() && steps.coverage.outputs.summary != '' && github.event.pull_request.head.repo.full_name == github.repository }}
       uses: marocchino/sticky-pull-request-comment@v2
       with:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         header: coverage-report
         message: |
-          Code Coverage Report
-          
-          Line Coverage: ${{ steps.coverage-percentage.outputs.coverage }}%
-          Threshold Required: 90%
-          Status: ${{ steps.coverage-percentage.outputs.coverage > 90 && 'PASSED' || 'FAILED' }}
-          
-          ${{ steps.coverage-percentage.outputs.coverage > 90 && 'This PR meets the coverage requirement!' || 'This PR does NOT meet the 90% coverage requirement! Please add more tests!' }}
+          ### Code Coverage Report
+          ${{ steps.coverage.outputs.summary }}
+
+    - name: Install ReportGenerator
+      id: reportgenerator
+      if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
+      run: dotnet tool install -g dotnet-reportgenerator-globaltool --version 5.3.8
+
+    - name: Generate coverage report
+      if: ${{ !cancelled() && steps.reportgenerator.outcome == 'success' }}
+      run: |
+        reportgenerator \
+        -reports:"${{ steps.tests.outputs.results }}/**/coverage.cobertura.xml" \
+        -targetdir:"coveragereport" \
+        -reporttypes:"HtmlInline;MarkdownSummaryGithub"

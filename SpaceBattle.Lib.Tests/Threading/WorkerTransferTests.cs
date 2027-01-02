@@ -105,8 +105,11 @@ public sealed class WorkerTransferTests
     {
         var scopes = new GameScopeFactory(() => { });
         await using var runtime = new GameServerRuntime(2, 4, TimeSpan.FromTicks(1),
-            [new("A", scopes.Create()), new("B", scopes.Create()), new("C", scopes.Create()),
-                new("D", scopes.Create()), new("E", scopes.Create())], scopes, (_, error) => throw error, 2);
+            [new("A", scopes.Create()),
+                new("B", scopes.Create()),
+                new("C", scopes.Create()),
+                new("D", scopes.Create()),
+                new("E", scopes.Create())], scopes, (_, error) => throw error, 2);
         runtime.Start();
         using var release = new ManualResetEventSlim();
         using var releaseTarget = new ManualResetEventSlim();

@@ -54,6 +54,6 @@ dotnet test SpaceBattle.sln --configuration Release --collect "XPlat Code Covera
 
 Для харнесса/документов: `python scripts/check_harness.py`, просмотр diff и ссылок. При изменении скриптов дополнительно `python -m unittest discover -s scripts/tests`. Подробности — [TESTING.md](documentation/TESTING.md).
 
-Не заявляй зелёный quality gate только по отчёту CI: действующий workflow не завершает job ошибкой при низком покрытии. Непройденные проверки сообщай явно; не исправляй посторонний код ради красивого отчёта.
+Не заявляй зелёный quality gate только по отчёту CI. Проверь оба счётчика свежего отчёта через [скрипт К2](scripts/check_coverage.py) по [TESTING.md](documentation/TESTING.md). Непройденные проверки сообщай явно. Не исправляй посторонний код ради красивого отчёта.
 
 В конце обнови [передачу контекста](documentation/context/current.md) по [политике](documentation/CONTEXT_POLICY.md). При изменении архитектуры синхронизируй решение, требование, карту, roadmap и тесты. Финальный ответ: изменения, ссылки, проверки, неизвестное. Коммит, push и merge не выполняются автоматически.
